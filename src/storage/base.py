@@ -1,0 +1,16 @@
+from pathlib import Path
+from typing import Optional, Protocol
+
+
+class LandingStore(Protocol):
+    """Where raw and landing files live. Keys are forward-slash paths."""
+
+    def exists(self, key: str) -> bool: ...
+
+    def upload(self, local_path: Path, key: str) -> None: ...
+
+    def download(self, key: str, local_path: Path) -> Path: ...
+
+    def read_text(self, key: str) -> Optional[str]: ...
+
+    def write_text(self, key: str, content: str) -> None: ...

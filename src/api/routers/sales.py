@@ -1,29 +1,35 @@
-from fastapi import APIRouter
-from sqlalchemy import text
-from src.db.connection import get_engine
-from typing import Optional
 from datetime import date
+from typing import Optional
+
+from fastapi import APIRouter, Query
+from sqlalchemy import text
+
+from src.db.connection import get_engine
 
 router = APIRouter()
 
+PERIOD_DAYS = {'7d': 7, '30d': 30, '90d': 90}
+
+
 @router.get('/daily')
 def daily_sales(
-    store_id: Optional[int] = None,
+    country: Optional[str] = None,
     start_date: Optional[date] = None,
-    end_date: Optional[date] = None
+    end_date: Optional[date] = None,
+    limit: int = Query(100, ge=1, le=1000),
 ):
-    sql = 'SELECT * FROM gold.daily_store_sales WHERE 1=1'
-    params = {}
-    if store_id:
-        sql += ' AND store_id = :store_id'
-        params['store_id'] = store_id
+    sql = 'SELECT * FROM gold.daily_market_sales WHERE 1=1'
+    params = {'limit': limit}
+    if country:
+        sql += ' AND country = :country'
+        params['country'] = country
     if start_date:
         sql += ' AND report_date >= :start_date'
         params['start_date'] = start_date
     if end_date:
         sql += ' AND report_date <= :end_date'
         params['end_date'] = end_date
-    sql += ' ORDER BY report_date DESC LIMIT 100'
+    sql += ' ORDER BY report_date DESC, net_revenue DESC LIMIT :limit'
 
     engine = get_engine()
     with engine.connect() as conn:
@@ -33,20 +39,35 @@ def daily_sales(
 
 @router.get('/summary')
 def sales_summary(period: str = '7d'):
-    days = {'7d': 7, '30d': 30, '90d': 90}.get(period, 7)
-    sql = f"""
+    """Totals for the last N days of data.
+
+    The dataset ends in December 2011, so the window is counted back from the
+    latest date that has sales, not from today.
+    """
+    days = PERIOD_DAYS.get(period, 7)
+    sql = """
+        WITH bounds AS (
+            SELECT MAX(report_date) AS last_date FROM gold.daily_market_sales
+        ),
+        window_rows AS (
+            SELECT s.*
+            FROM gold.daily_market_sales s, bounds b
+            WHERE s.report_date > b.last_date - :days
+        )
         SELECT
-            COUNT(*) as transaction_count,
-            ROUND(SUM(total_revenue), 2) as total_revenue,
-            ROUND(AVG(avg_basket_size), 2) as avg_basket_size,
-            MAX(store_name) FILTER (WHERE total_revenue = (
-                SELECT MAX(total_revenue) FROM gold.daily_store_sales
-                WHERE report_date >= CURRENT_DATE - INTERVAL '{days} days'
-            )) as top_store
-        FROM gold.daily_store_sales
-        WHERE report_date >= CURRENT_DATE - INTERVAL '{days} days'
+            (SELECT last_date FROM bounds)                       AS period_end,
+            COALESCE(SUM(order_count), 0)                        AS order_count,
+            ROUND(COALESCE(SUM(gross_revenue), 0), 2)            AS gross_revenue,
+            ROUND(COALESCE(SUM(returns_value), 0), 2)            AS returns_value,
+            ROUND(COALESCE(SUM(net_revenue), 0), 2)              AS net_revenue,
+            ROUND(SUM(gross_revenue) / NULLIF(SUM(order_count), 0), 2) AS avg_order_value,
+            (
+                SELECT country FROM window_rows
+                GROUP BY country ORDER BY SUM(net_revenue) DESC LIMIT 1
+            )                                                    AS top_market
+        FROM window_rows
     """
     engine = get_engine()
     with engine.connect() as conn:
-        row = conn.execute(text(sql)).fetchone()
+        row = conn.execute(text(sql), {'days': days}).fetchone()
     return dict(row._mapping) if row is not None else {}

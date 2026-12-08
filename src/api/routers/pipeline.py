@@ -1,11 +1,11 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from sqlalchemy import text
 from src.db.connection import get_engine
 
 router = APIRouter()
 
 @router.get('/runs')
-def pipeline_runs(limit: int = 10):
+def pipeline_runs(limit: int = Query(10, ge=1, le=100)):
     sql = """
         SELECT
             run_id,
@@ -13,8 +13,12 @@ def pipeline_runs(limit: int = 10):
             status,
             started_at,
             finished_at,
+            source_rows,
             records_loaded,
             records_quarantined,
+            load_seconds,
+            source_origin,
+            source_sha256,
             error_message
         FROM bronze.pipeline_runs
         ORDER BY started_at DESC
