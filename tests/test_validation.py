@@ -1,62 +1,47 @@
-import pytest
-from unittest.mock import MagicMock, patch
+from src.validate.quality_checks import build_checks, evaluate
 
 
-def make_mock_engine(scalar_value):
-    """Helper to create a mock engine returning a specific scalar value."""
-    mock_conn = MagicMock()
-    mock_conn.execute.return_value.scalar.return_value = scalar_value
-    mock_conn.__enter__ = lambda s: mock_conn
-    mock_conn.__exit__ = MagicMock(return_value=False)
-    mock_engine = MagicMock()
-    mock_engine.connect.return_value = mock_conn
-    return mock_engine
+def test_max_value_passes_under_threshold():
+    assert evaluate({'max_value': 10.0}, 5.0) is True
 
 
-def run_single_check(check: dict, engine) -> bool:
-    from sqlalchemy import text
-    with engine.connect() as conn:
-        result = conn.execute(text(check['sql'])).scalar()
-    if 'expected_value' in check and result != check['expected_value']:
-        return False
-    if 'max_value' in check and float(result or 0) > check['max_value']:
-        return False
-    if 'min_value' in check and (result is None or result < check['min_value']):
-        return False
-    return True
+def test_max_value_fails_over_threshold():
+    assert evaluate({'max_value': 10.0}, 15.0) is False
 
 
-def test_quarantine_rate_passes_under_threshold():
-    engine = make_mock_engine(5.0)
-    check = {'sql': 'SELECT 1', 'max_value': 10.0, 'severity': 'error'}
-    assert run_single_check(check, engine) is True
+def test_max_value_treats_null_as_zero():
+    assert evaluate({'max_value': 10.0}, None) is True
 
 
-def test_quarantine_rate_fails_over_threshold():
-    engine = make_mock_engine(15.0)
-    check = {'sql': 'SELECT 1', 'max_value': 10.0, 'severity': 'error'}
-    assert run_single_check(check, engine) is False
+def test_expected_value_passes():
+    assert evaluate({'expected_value': 0}, 0) is True
 
 
-def test_expected_value_check_passes():
-    engine = make_mock_engine(0)
-    check = {'sql': 'SELECT 1', 'expected_value': 0, 'severity': 'error'}
-    assert run_single_check(check, engine) is True
+def test_expected_value_fails():
+    assert evaluate({'expected_value': 0}, 5) is False
 
 
-def test_expected_value_check_fails():
-    engine = make_mock_engine(5)
-    check = {'sql': 'SELECT 1', 'expected_value': 0, 'severity': 'error'}
-    assert run_single_check(check, engine) is False
+def test_min_value_passes():
+    assert evaluate({'min_value': 1}, 100) is True
 
 
-def test_min_value_check_passes():
-    engine = make_mock_engine(100)
-    check = {'sql': 'SELECT 1', 'min_value': 1, 'severity': 'error'}
-    assert run_single_check(check, engine) is True
+def test_min_value_fails_on_empty():
+    assert evaluate({'min_value': 1}, 0) is False
 
 
-def test_min_value_check_fails_on_empty():
-    engine = make_mock_engine(0)
-    check = {'sql': 'SELECT 1', 'min_value': 1, 'severity': 'error'}
-    assert run_single_check(check, engine) is False
+def test_min_value_fails_on_null():
+    assert evaluate({'min_value': 1}, None) is False
+
+
+def test_thresholds_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv('MIN_EXPECTED_ROWS', '42')
+    monkeypatch.setenv('MAX_QUARANTINE_PCT', '2.5')
+    checks = {c['name']: c for c in build_checks()}
+    assert checks['bronze_row_count_at_least_expected']['min_value'] == 42
+    assert checks['quarantine_rate_within_limit']['max_value'] == 2.5
+
+
+def test_every_check_has_a_rule_and_a_severity():
+    for check in build_checks():
+        assert check['severity'] in ('error', 'warning')
+        assert any(k in check for k in ('expected_value', 'max_value', 'min_value'))

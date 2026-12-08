@@ -44,9 +44,27 @@ def test_daily_sales_returns_200():
     assert response.status_code == 200
 
 
-def test_inventory_alerts_returns_200():
-    with patch('src.api.routers.inventory.get_engine', return_value=make_mock_engine(rows=[])):
-        response = client.get('/api/v1/inventory/alerts')
+def test_daily_sales_accepts_a_country_filter():
+    with patch('src.api.routers.sales.get_engine', return_value=make_mock_engine(rows=[])):
+        response = client.get('/api/v1/sales/daily?country=France&limit=5')
+    assert response.status_code == 200
+
+
+def test_daily_sales_rejects_an_oversized_limit():
+    with patch('src.api.routers.sales.get_engine', return_value=make_mock_engine(rows=[])):
+        response = client.get('/api/v1/sales/daily?limit=100000')
+    assert response.status_code == 422
+
+
+def test_top_returns_returns_200():
+    with patch('src.api.routers.returns.get_engine', return_value=make_mock_engine(rows=[])):
+        response = client.get('/api/v1/returns/top')
+    assert response.status_code == 200
+
+
+def test_monthly_returns_returns_200():
+    with patch('src.api.routers.returns.get_engine', return_value=make_mock_engine(rows=[])):
+        response = client.get('/api/v1/returns/monthly')
     assert response.status_code == 200
 
 

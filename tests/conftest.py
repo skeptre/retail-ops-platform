@@ -1,40 +1,91 @@
+import os
+from datetime import datetime
+
 import pytest
-import pandas as pd
+from openpyxl import Workbook
+from sqlalchemy import create_engine, text
+
+HEADER = ['Invoice', 'StockCode', 'Description', 'Quantity', 'InvoiceDate', 'Price', 'Customer ID', 'Country']
+
+# Rows shaped like the real UCI Online Retail II workbook, one per case the
+# pipeline has to handle. Numbers and dates are real Excel numbers and dates,
+# not text, exactly like the source file.
+SHEET_2009 = [
+    [489434, 85048, '15CM CHRISTMAS GLASS BALL 20 LIGHTS', 12, datetime(2009, 12, 1, 7, 45), 6.95, 13085, 'United Kingdom'],
+    [489434, '79323P', 'PINK CHERRY LIGHTS', 12, datetime(2009, 12, 1, 7, 45), 6.75, 13085, 'United Kingdom'],
+    # exact duplicate line: kept, the customer bought it twice on one invoice
+    [489434, '79323P', 'PINK CHERRY LIGHTS', 12, datetime(2009, 12, 1, 7, 45), 6.75, 13085, 'United Kingdom'],
+    # guest checkout: no customer id
+    [489435, 22350, 'CAT BOWL', 10, datetime(2009, 12, 1, 9, 0), 2.55, None, 'United Kingdom'],
+    # cancellation: invoice starts with C, negative quantity
+    ['C489449', 22087, 'PAPER BUNTING WHITE LACE', -12, datetime(2009, 12, 1, 10, 33), 2.95, 16321, 'Australia'],
+    # postage: a sale, but not a product
+    [489436, 'POST', 'POSTAGE', 1, datetime(2009, 12, 1, 11, 0), 18.0, 12682, 'France'],
+    [489436, 21232, 'STRAWBERRY CERAMIC TRINKET BOX', 24, datetime(2009, 12, 1, 11, 0), 1.25, 12682, 'France'],
+    # same stock code, different description
+    [489437, 21232, 'STRAWBERRY CERAMIC TRINKET POT', 6, datetime(2009, 12, 2, 12, 0), 1.25, 13085, 'United Kingdom'],
+    # stock written off: negative quantity without a C invoice
+    [489438, 22041, None, -50, datetime(2009, 12, 2, 13, 0), 0, None, 'United Kingdom'],
+    # bad-debt entry: negative price
+    ['A506401', 'B', 'Adjust bad debt', 1, datetime(2009, 12, 2, 14, 0), -53594.36, None, 'United Kingdom'],
+    # bad data: quantity is not a number
+    [489439, 22064, 'PINK DOUGHNUT TRINKET POT', 'abc', datetime(2009, 12, 2, 15, 0), 1.65, 13085, 'United Kingdom'],
+    # this invoice is repeated on the second sheet
+    [536365, '85123A', 'WHITE HANGING HEART T-LIGHT HOLDER', 6, datetime(2010, 12, 1, 8, 26), 2.55, 17850, 'United Kingdom'],
+]
+
+SHEET_2010 = [
+    [536365, '85123A', 'WHITE HANGING HEART T-LIGHT HOLDER', 6, datetime(2010, 12, 1, 8, 26), 2.55, 17850, 'United Kingdom'],
+    # lowercase letter suffix on the stock code
+    [536366, '85123a', 'WHITE HANGING HEART T-LIGHT HOLDER', 4, datetime(2010, 12, 1, 8, 28), 2.55, 17850, 'United Kingdom'],
+    # discount: a cancellation that is not a product
+    ['C536379', 'D', 'Discount', -1, datetime(2010, 12, 1, 9, 41), 27.5, 14527, 'United Kingdom'],
+]
 
 
 @pytest.fixture
-def sample_raw_transactions():
-    return pd.DataFrame({
-        'transaction_id': [
-            'abc12345-1234-1234-1234-abc123456789',
-            'abc12345-1234-1234-1234-abc123456789',  # duplicate
-            'def12345-1234-1234-1234-def123456789',
-            None,                                     # null
-            'ghi12345-1234-1234-1234-ghi123456789',
-        ],
-        'store_id':       ['1', '1', '2', '3', '1'],
-        'product_id':     ['10', '10', '20', '30', '40'],
-        'quantity':       ['5', '5', '3', None, '-2'],
-        'unit_price':     ['9.99', '9.99', '4.99', '2.99', '14.99'],
-        'transaction_ts': [
-            '2024-01-15 10:00:00',
-            '2024-01-15 10:00:00',
-            '2024-01-16 11:00:00',
-            '2024-01-17 12:00:00',
-            '2099-01-01 00:00:00',   # future date
-        ],
-        'payment_method': ['card', 'card', 'cash', 'card', 'card'],
-        'cashier_id':     ['1', '1', '2', '3', '4'],
-    })
+def workbook_path(tmp_path):
+    wb = Workbook()
+    first = wb.active
+    first.title = 'Year 2009-2010'
+    first.append(HEADER)
+    for row in SHEET_2009:
+        first.append(row)
+    second = wb.create_sheet('Year 2010-2011')
+    second.append(HEADER)
+    for row in SHEET_2010:
+        second.append(row)
+    path = tmp_path / 'online_retail_II.xlsx'
+    wb.save(path)
+    return path
+
+
+@pytest.fixture(scope='session')
+def engine():
+    """A real PostgreSQL database for the integration tests.
+
+    These tests REPLACE all pipeline data in the database they connect to, so
+    they only ever use TEST_DATABASE_URL. They never fall back to
+    DATABASE_URL, which may point at your real local or Azure database.
+    Without TEST_DATABASE_URL they are skipped.
+    """
+    url = os.getenv('TEST_DATABASE_URL')
+    if not url:
+        pytest.skip('TEST_DATABASE_URL is not set')
+    engine = create_engine(url)
+    try:
+        with engine.connect() as conn:
+            conn.execute(text('SELECT 1'))
+    except Exception as exc:
+        pytest.skip(f'PostgreSQL not reachable: {exc}')
+
+    from src.db.migrate import apply_schema
+    apply_schema(engine)
+    return engine
 
 
 @pytest.fixture
-def sample_raw_inventory():
-    return pd.DataFrame({
-        'store_id':      ['1', '1', '2', None],
-        'product_id':    ['10', '20', '10', '30'],
-        'stock_level':   ['5', '100', 'abc', '20'],
-        'reorder_point': ['10', '50', '15', '25'],
-        'last_restocked': ['2024-01-01', '2024-01-05', '2024-01-10', '2024-01-15'],
-        'supplier_id':   ['1', '2', '3', '4'],
-    })
+def small_data_gate(monkeypatch):
+    """The fixture workbook has 14 lines, far below the production floor."""
+    monkeypatch.setenv('MIN_EXPECTED_ROWS', '1')
+    monkeypatch.setenv('MAX_QUARANTINE_PCT', '50')

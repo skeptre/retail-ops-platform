@@ -1,0 +1,95 @@
+name: Weekly pipeline
+
+# Full reload of UCI Online Retail II into Azure, once a week.
+#
+# Needs infra/deploy.ps1 to have been run once. Until the AZURE_STORAGE_ACCOUNT
+# repository variable exists, the job skips itself instead of failing.
+
+on:
+  schedule:
+    # Mondays 05:17 UTC. Cron is always UTC, and a minute away from :00 avoids
+    # the busiest moment on GitHub's scheduler.
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # lets the job ask GitHub for the OIDC token Azure trusts
+  contents: read
+
+# Never run two loads at once: the second waits for the first to finish.
+concurrency:
+  group: weekly-pipeline
+  cancel-in-progress: false
+
+jobs:
+  load:
+    if: ${{ vars.AZURE_STORAGE_ACCOUNT != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      LANDING_MODE: azure
+      AZURE_STORAGE_ACCOUNT: ${{ vars.AZURE_STORAGE_ACCOUNT }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      FIREWALL_RULES_URL: https://management.azure.com/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/${{ vars.AZURE_RESOURCE_GROUP }}/providers/Microsoft.DBforPostgreSQL/flexibleServers/${{ vars.AZURE_POSTGRES_SERVER }}/firewallRules
+      FIREWALL_API_VERSION: '2022-12-01'
+      RULE_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Sign in to Azure (OIDC, no stored secret)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # A cancelled run never reaches its clean-up step. Sweep any rule an
+      # earlier run left open before opening a new one.
+      - name: Remove firewall rules left by earlier runs
+        run: |
+          az rest --method get --url "$FIREWALL_RULES_URL?api-version=$FIREWALL_API_VERSION" \
+            --query "value[?starts_with(name, 'gha-')].name" --output tsv |
+          while read -r stale; do
+            [ -n "$stale" ] || continue
+            echo "Removing stale rule $stale"
+            az rest --method delete --url "$FIREWALL_RULES_URL/$stale?api-version=$FIREWALL_API_VERSION"
+          done
+
+      # Runners get a different public IP every run, so a fixed rule cannot
+      # work. Open the firewall for this one IP only.
+      - name: Open the database firewall for this runner
+        run: |
+          RUNNER_IP=$(curl -fsS https://api.ipify.org)
+          echo "::add-mask::$RUNNER_IP"
+          az rest --method put \
+            --url "$FIREWALL_RULES_URL/$RULE_NAME?api-version=$FIREWALL_API_VERSION" \
+            --body "{\"properties\":{\"startIpAddress\":\"$RUNNER_IP\",\"endIpAddress\":\"$RUNNER_IP\"}}" \
+            --output none
+
+      - name: Wait until the database accepts connections
+        run: python -m src.db.wait --timeout 300
+
+      - name: Run the pipeline
+        run: python -m src.orchestrate.pipeline_flow
+
+      - name: Write the run summary
+        if: always()
+        run: python -m src.db.report >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Close the database firewall
+        if: always()
+        run: |
+          az rest --method delete \
+            --url "$FIREWALL_RULES_URL/$RULE_NAME?api-version=$FIREWALL_API_VERSION" || true

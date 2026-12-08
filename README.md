@@ -1,136 +1,97 @@
 # Retail & Operations Intelligence Platform
 
 [![CI](https://github.com/skeptre/retail-ops-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/skeptre/retail-ops-platform/actions/workflows/ci.yml)
+[![Weekly pipeline](https://github.com/skeptre/retail-ops-platform/actions/workflows/weekly-pipeline.yml/badge.svg)](https://github.com/skeptre/retail-ops-platform/actions/workflows/weekly-pipeline.yml)
 [![Python](https://img.shields.io/badge/Python-3.11+-blue)](https://python.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-blue)](https://postgresql.org)
 [![Prefect](https://img.shields.io/badge/Prefect-3.x-blue)](https://prefect.io)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.111+-green)](https://fastapi.tiangolo.com)
-[![Tests](https://img.shields.io/badge/Tests-20%20passing-brightgreen)](https://github.com/skeptre/retail-ops-platform)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115-green)](https://fastapi.tiangolo.com)
 
-A production-patterned ELT data platform for a multi-location retail business.
-Demonstrates the full data engineering lifecycle: ingestion, transformation,
-quality validation, orchestration, and analytics serving.
+An ELT data platform for an online retailer, built on real transaction data.
+Every week a GitHub Actions run downloads the
+[UCI Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii)
+dataset (about 1.07 million invoice lines from a UK gift-ware retailer,
+December 2009 to December 2011), archives it in Azure Blob Storage, and loads
+it through bronze, silver and gold layers in Azure Database for PostgreSQL.
 
 ---
 
 ## Architecture
 
 ```mermaid
-flowchart TD
-    CSV1[/"POS Transactions CSV"//]
-    CSV2[/"Inventory CSV"//]
-    CSV3[/"Stores CSV"//]
+flowchart LR
+    UCI[/"UCI Online Retail II<br/>xlsx, 2 sheets"/]
 
-    subgraph INGEST ["INGEST s1"]
-        L1[Transaction Loader]
-        L2[Inventory Loader]
-        L3[Store Loader]
+    subgraph GHA ["GitHub Actions: Mondays 05:17 UTC + manual run"]
+        EX["Extract<br/>download, hash, parse"]
+        LD["Load + transform + validate<br/>one database transaction"]
+        EX --> LD
     end
 
-    subgraph BRONZE ["BRONZE s2"]
-        B1[(raw_transactions)]
-        B2[(raw_inventory)]
-        B3[(raw_stores)]
-        B4[(pipeline_runs)]
-        BQ[(quarantine)]
+    subgraph BLOB ["Azure Blob Storage: datalake"]
+        RAW[("raw/<br/>xlsx as downloaded")]
+        LAND[("landing/<br/>Parquet")]
     end
 
-    subgraph SILVER ["SILVER s3"]
-        S1[(transactions)]
-        S2[(inventory)]
-        S3[(stores)]
+    subgraph PG ["Azure Database for PostgreSQL"]
+        B[("bronze<br/>raw_order_lines<br/>pipeline_runs")]
+        S[("silver<br/>order_lines<br/>markets, products")]
+        G[("gold<br/>daily_market_sales<br/>product_returns")]
+        B --> S --> G
     end
 
-    subgraph GOLD ["GOLD s4"]
-        G1[(daily_store_sales)]
-        G2[(inventory_health)]
-    end
+    UCI -->|"HTTPS"| EX
+    EX -->|"stored by sha256"| RAW
+    EX --> LAND
+    LD -->|"COPY"| B
+    G --> API["FastAPI"]
 
-    subgraph VALIDATE ["VALIDATE s5"]
-        V1[s29]
-    end
-
-    subgraph API ["API s6"]
-        A1[/GET /health//]
-        A2[/GET /sales/daily//]
-        A3[/GET /sales/summary//]
-        A4[/GET /inventory/alerts//]
-        A5[/GET /pipeline/runs//]
-    end
-
-    PREFECT["Prefect Orchestrator"]
-
-    CSV1 --> L1
-    CSV2 --> L2
-    CSV3 --> L3
-
-    L1 -->|retry + quarantine| B1
-    L2 -->|retry + quarantine| B2
-    L3 -->|retry + quarantine| B3
-    L1 -->|failed batches| BQ
-
-    B1 -->|DISTINCT ON + type cast| S1
-    B2 -->|DISTINCT ON + type cast| S2
-    B3 -->|upsert| S3
-
-    S1 -->|GROUP BY date + store| G1
-    S2 -->|reorder rate| G2
-
-    G1 --> V1
-    G2 --> V1
-    S1 --> V1
-
-    V1 -->|pass| B4
-    V1 -->|fail abort| B4
-
-    G1 --> A2
-    G1 --> A3
-    G2 --> A4
-    B4 --> A1
-    B4 --> A5
-
-    PREFECT -->|orchestrates| INGEST
-    PREFECT -->|orchestrates| SILVER
-    PREFECT -->|orchestrates| GOLD
-    PREFECT -->|orchestrates| VALIDATE
-
-    classDef csv fill:#f8fafc,stroke:#64748b,stroke-width:1.5px,color:#0f172a
-    classDef ingest fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
-    classDef bronze fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#78350f
-    classDef silver fill:#e0f2fe,stroke:#0284c7,stroke-width:2px,color:#0c4a6e
-    classDef gold fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
-    classDef validate fill:#f3e8ff,stroke:#9333ea,stroke-width:2px,color:#581c87
-    classDef api fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#3b0764
-    classDef orchestrator fill:#111827,stroke:#6366f1,stroke-width:2px,color:#ffffff
-    classDef danger fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
-
-    class CSV1,CSV2,CSV3 csv
-    class L1,L2,L3 ingest
-    class B1,B2,B3,B4 bronze
-    class BQ danger
-    class S1,S2,S3 silver
-    class G1,G2 gold
-    class V1 validate
-    class A1,A2,A3,A4,A5 api
-    class PREFECT orchestrator
-
-    style INGEST fill:#eff6ff,stroke:#60a5fa,stroke-width:1px,color:#1e3a8a
-    style BRONZE fill:#fffbeb,stroke:#f59e0b,stroke-width:1px,color:#78350f
-    style SILVER fill:#f0f9ff,stroke:#38bdf8,stroke-width:1px,color:#0c4a6e
-    style GOLD fill:#f0fdf4,stroke:#4ade80,stroke-width:1px,color:#14532d
-    style VALIDATE fill:#faf5ff,stroke:#c084fc,stroke-width:1px,color:#581c87
-    style API fill:#f5f3ff,stroke:#a78bfa,stroke-width:1px,color:#3b0764
+    classDef src fill:#f8fafc,stroke:#64748b,color:#0f172a
+    classDef run fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef blob fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef db fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef api fill:#ede9fe,stroke:#7c3aed,color:#3b0764
+    class UCI src
+    class EX,LD run
+    class RAW,LAND blob
+    class B,S,G db
+    class API api
 ```
 
-**Orchestration:** Prefect flow chains all stages with retries and run metadata logging.  
-**Validation:** Quality checks run after transformation — error-severity failures abort the pipeline.  
-**Containerisation:** Docker Compose runs PostgreSQL and pgAdmin locally.
+### What one run does
+
+```mermaid
+sequenceDiagram
+    participant GH as GitHub Actions
+    participant AZ as Azure (OIDC)
+    participant BL as Blob Storage
+    participant PG as PostgreSQL
+
+    GH->>AZ: sign in with a short-lived token (no stored secret)
+    GH->>PG: open the firewall for this runner's IP
+    GH->>GH: download the workbook, compute its sha256
+    GH->>BL: archive the xlsx and the Parquet copy (skipped if that hash is already there)
+    rect rgb(240, 253, 244)
+        note over GH,PG: one transaction
+        GH->>PG: clear bronze, silver, gold
+        GH->>PG: COPY 1.07M lines into bronze
+        GH->>PG: build silver, then gold
+        GH->>PG: run the quality gate
+    end
+    alt every error check passes
+        GH->>PG: COMMIT, the new load becomes visible
+    else a check fails
+        GH->>PG: ROLLBACK, last week's data stays, the job goes red
+    end
+    GH->>PG: record the run in bronze.pipeline_runs
+    GH->>PG: close the firewall (always, even after a failure)
+```
 
 ---
 
-## Quick Start
+## Quick Start (local)
 
-**Prerequisites:** Docker Desktop, Python 3.11+, Git
+**Prerequisites:** Docker Desktop, Python 3.11, Git
 
 ```powershell
 # 1. Clone
@@ -148,10 +109,14 @@ pip install -r requirements.txt
 # 4. Configure environment
 copy .env.example .env        # Windows
 cp .env.example .env          # Mac/Linux
-# Default values work with the Docker Compose setup as-is
+# Set DATABASE_URL to postgresql://retail:retail123@localhost:5432/retail_ops
 
-# 5. Run bootstrap script (starts Docker, clears data, generates data, runs pipeline)
+# 5. Start PostgreSQL, download the dataset and load it
 .\scripts\seed_and_run.ps1    # Windows
+
+# Mac/Linux, or step by step
+docker compose -f docker/docker-compose.yml up -d
+python -m src.orchestrate.pipeline_flow
 
 # 6. Start the API (in a new terminal with venv activated)
 uvicorn src.api.main:app --reload
@@ -160,63 +125,125 @@ uvicorn src.api.main:app --reload
 # http://localhost:8000/docs
 ```
 
+The first run downloads a 43.5 MB workbook and parses it, which takes a few
+minutes. Later runs reuse the Parquet copy in `data/landing/` and take well
+under a minute. To use a file you already downloaded:
+`python -m src.orchestrate.pipeline_flow --source-file path\to\online_retail_II.xlsx`
+
+If you ran an earlier version of this project, reset the old Docker volume
+first: `docker compose -f docker/docker-compose.yml down -v`.
+
+## Run it in Azure
+
+One script creates the storage account, the PostgreSQL server, the identity
+GitHub Actions signs in as, and the GitHub secrets:
+
+```powershell
+az login
+.\infra\deploy.ps1 -BudgetEmail you@example.com
+```
+
+Step-by-step instructions, costs and teardown are in
+[docs/AZURE_SETUP.md](docs/AZURE_SETUP.md).
+
 ---
 
 ## Design Decisions
 
 ### ELT over ETL
 
-Data is loaded into PostgreSQL in raw TEXT format first (bronze layer), then
-transformed in-database using SQL. This means raw data is always preserved and
-transformations are replayable without re-ingesting. If transformation logic
-changes, you re-run the SQL against the same bronze data. ETL would transform
-before loading — simpler, but you lose the audit trail.
-
-### Why PostgreSQL over a Data Warehouse
-
-For a portfolio MVP, PostgreSQL demonstrates the same SQL patterns used in
-BigQuery, Redshift, and Snowflake at no cost. The medallion schema, upsert
-patterns, and quality checks transfer directly to any cloud warehouse. At scale,
-the upgrade path is: partition bronze tables by date, move raw files to S3/GCS,
-replace PostgreSQL with a columnar warehouse, and add dbt for transformations.
+Data is loaded into PostgreSQL as raw TEXT first (bronze), then typed and
+transformed in-database using SQL. Raw data is always preserved and
+transformations are replayable. If transformation logic changes, you re-run
+the SQL against the same bronze data. ETL would transform before loading:
+simpler, but you lose the audit trail.
 
 ### Medallion Architecture (Bronze / Silver / Gold)
 
-- **Bronze** — raw, append-only, all columns TEXT. Load never fails due to type mismatch.
-- **Silver** — typed, validated, deduplicated. One clean record per business entity.
-- **Gold** — pre-aggregated for fast API queries. Rebuilt on each pipeline run.
+- **Bronze**: `raw_order_lines`, every source column as TEXT. A load never
+  fails because of a type mismatch.
+- **Silver**: `order_lines` (typed, classified, one row per invoice line),
+  `markets` (one per country) and `products` (one per stock code).
+- **Gold**: `daily_market_sales` and `product_returns`, pre-aggregated for the API.
 
-### Idempotency
+### The grain: one row per invoice line
 
-Every transformation uses `ON CONFLICT DO NOTHING` or `ON CONFLICT DO UPDATE`.
-Re-running the pipeline any number of times produces the same result without
-duplicating data. This is non-negotiable for scheduled batch pipelines.
+An invoice has many lines and the source has no line number, so there is no
+natural key. `line_no` is the row's position in the file. The file is static,
+so the same line gets the same number on every load, which gives
+`silver.order_lines` a stable primary key.
 
-### Quarantine Pattern
+### Bad data vs. real business events
 
-Records that fail silver transformation checks are flagged with
-`_is_quarantined = TRUE` and a reason in `bronze.raw_transactions`. Nothing is
-silently dropped. Failed records are recoverable — if transformation logic is
-fixed, you can re-process quarantined rows without re-ingesting from source.
+Not everything unusual is an error. A cancellation has a negative quantity,
+and quarantining it would hide every return.
 
-### Retry Logic
+| Row | Treatment |
+| --- | --- |
+| Invoice starts with `C` | Kept, `line_type = 'cancellation'` |
+| Negative quantity without a `C` invoice, negative price, or a non-numeric invoice (stock write-offs, bad-debt entries) | Kept, `line_type = 'adjustment'`, excluded from gold |
+| Stock code that is not five digits plus optional letters (`POST`, `M`, `D`, bank charges) | Kept, `is_product = FALSE`, excluded from gold |
+| No customer id | Kept, `customer_id` is NULL (guest checkout) |
+| Missing invoice, stock code or country; quantity or price that is not a number; zero quantity; unreadable or future date | **Quarantined**: flagged in bronze with a reason, never reaches silver |
 
-The `BaseLoader` class retries failed loads up to 3 times with exponential
-backoff (1s, 2s, 4s). This handles transient database connectivity issues
-without crashing the pipeline. After all retries fail, the batch is written
-to `data/quarantine/` as a CSV for manual inspection.
+### Full reload in one transaction
+
+The dataset is a static two-year history, so each run replaces everything.
+Clearing the tables, the bulk load, both transform layers and the quality
+gate all happen in a single database transaction:
+
+- **Idempotent**: running twice leaves exactly the same rows as running once.
+- **Atomic**: API readers see last week's data until the new load commits.
+  They never see a half-built gold table.
+- **Safe to fail**: if an error-severity check fails, the transaction rolls
+  back and the previous good load stays. A truncated download cannot replace
+  good data.
+
+The trade-off is that the API waits on a table lock for the few minutes the
+load runs. An incremental design (a watermark plus one partition per business
+day) would avoid that and is the natural next step if the source ever grows.
+
+### Raw files stored by content hash
+
+The workbook is archived in Blob Storage under `raw/online_retail_ii/sha256=<hash>/`
+and its parsed Parquet copy under `landing/online_retail_ii/sha256=<hash>/`.
+An unchanged source is stored once, not once a week, and the slow Excel
+parse is skipped when the Parquet copy for that hash already exists. If the
+UCI site is down, the run falls back to the newest archived copy.
+
+### COPY for bulk loads
+
+Bronze is loaded with PostgreSQL `COPY` in chunks of 200,000 rows instead of
+`DataFrame.to_sql`. `to_sql` sends many small INSERT statements, which is
+slow over the internet to a cloud database. `COPY` streams the rows in one
+statement per chunk.
+
+### Passwordless sign-in to Azure
+
+GitHub Actions signs in with OIDC: Azure trusts a short-lived token that
+GitHub issues for this repository's default branch, so there is no client
+secret to store or rotate. The storage account has shared keys disabled, and
+the pipeline identity holds two narrow roles: read/write blobs, and a custom
+role that can only add and remove firewall rules on the database server.
+
+### Firewall opened per run
+
+GitHub-hosted runners get a different public IP on every run. The workflow
+adds a firewall rule for its own IP, runs, and removes the rule in a step
+that always executes. Rules left by a cancelled run are swept at the start
+of the next one.
 
 ### Pipeline Run Metadata
 
-Every pipeline run writes a record to `bronze.pipeline_runs` with start time,
-finish time, status, and any error message. This makes the platform observable
-— you can see the full run history via the `/api/v1/pipeline/runs` endpoint
-without digging through logs.
+Every run writes a record to `bronze.pipeline_runs`: start and finish time,
+status, rows read, rows loaded, rows quarantined, load time, the source
+file's sha256 and any error message. The run history is available at
+`/api/v1/pipeline/runs` and on each workflow run's summary page.
 
 ### Gold Layer Caching
 
 Gold tables are materialised tables, not views. The API queries gold directly
-so responses are fast even with millions of rows in silver. A view would
+so responses are fast even with a million rows in silver. A view would
 re-aggregate on every API request.
 
 ---
@@ -225,12 +252,13 @@ re-aggregate on every API request.
 
 | Limitation | Impact | Upgrade Path |
 | --- | --- | --- |
-| Batch (daily) not streaming | Data is up to 24h stale | Add Kafka/Kinesis for real-time ingestion |
-| Full refresh on gold | Slow at very large scale | Incremental refresh with watermark column |
-| Batch-level quarantine | All rows in a failed batch quarantined together | Row-level quarantine with pre-validation |
+| Static source, full weekly reload | No new data arrives; the load proves the pipeline, not freshness | Replay the history one business day per run with a watermark |
+| Table lock during the load | API reads wait a few minutes once a week | Build into staging tables and swap, or load incrementally |
+| Database password in `DATABASE_URL` | One long-lived secret in GitHub | Entra ID token sign-in for PostgreSQL |
+| Public database endpoint behind a firewall | Reachable from allowed IPs only, but still on the internet | Private endpoint with a self-hosted runner |
 | No API authentication | Endpoints are open | Add OAuth2/API key middleware |
-| PostgreSQL not columnar | Slow analytics at 100M+ rows | Migrate to BigQuery/Redshift/Snowflake |
-| Cast safety in SQL | Bad types can error before regex guard runs | Pre-filter with CTE before casting |
+| Product description picked by frequency | Renamed products show their most common name | Slowly changing dimension for products |
+| PostgreSQL is not columnar | Slow analytics at 100M+ rows | Migrate to a columnar warehouse |
 
 ---
 
@@ -238,15 +266,19 @@ re-aggregate on every API request.
 
 | Check | Type | Threshold |
 | --- | --- | --- |
-| No negative quantities in silver | Error | 0 |
-| No future-dated transactions | Error | 0 |
-| Quarantine rate under 10% | Error | <10% |
-| Silver transactions not empty | Error | ≥1 row |
-| Gold daily sales populated | Warning | ≥1 row |
-| All stores have at least one sale | Warning | 0 orphans |
+| Bronze row count at least the expected size | Error | ≥ 900,000 (`MIN_EXPECTED_ROWS`) |
+| Silver order lines not empty | Error | ≥ 1 row |
+| Every bronze row is in silver or quarantined | Error | 0 unaccounted |
+| Quarantine rate within limit | Error | ≤ 5% (`MAX_QUARANTINE_PCT`) |
+| Sale lines have a positive quantity | Error | 0 |
+| No future-dated invoices | Error | 0 |
+| Gold net revenue equals silver | Error | difference ≤ 0.01 |
+| Cancellation rate within limit | Warning | ≤ 5% (`MAX_CANCELLATION_PCT`) |
+| Gold product returns populated | Warning | ≥ 1 row |
 
-Error-severity failures abort the pipeline and mark the run as `failed`.
-Warning-severity failures log but allow the run to complete.
+Error-severity failures roll the load back, mark the run as `failed` and
+turn the workflow red. Warning-severity failures are logged and the run
+completes.
 
 ---
 
@@ -255,10 +287,10 @@ Warning-severity failures log but allow the run to complete.
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | GET | `/health` | Platform health and last pipeline run status |
-| GET | `/api/v1/sales/daily` | Daily sales by store with optional filters |
-| GET | `/api/v1/sales/summary` | Revenue summary for 7d, 30d, or 90d period |
-| GET | `/api/v1/inventory/alerts` | Products currently below reorder point |
-| GET | `/api/v1/inventory/health-snapshot` | Reorder rate per store |
+| GET | `/api/v1/sales/daily` | Daily sales by country, with `country`, `start_date`, `end_date` filters |
+| GET | `/api/v1/sales/summary` | Revenue summary for the last 7d, 30d or 90d of data |
+| GET | `/api/v1/returns/top` | Products with the highest return rate in a month |
+| GET | `/api/v1/returns/monthly` | Units sold and returned per month |
 | GET | `/api/v1/pipeline/runs` | Recent pipeline run history |
 
 Interactive docs: `http://localhost:8000/docs`
@@ -269,20 +301,20 @@ Interactive docs: `http://localhost:8000/docs`
 
 ```text
 retail-ops-platform/
-├── docker/                  # Docker Compose and PostgreSQL init
+├── .github/workflows/       # CI and the weekly pipeline
+├── docker/                  # Docker Compose and the PostgreSQL schema
+├── infra/                   # Bicep template, deploy and teardown scripts
 ├── src/
-│   ├── generate/            # Mock data generators
-│   ├── ingest/              # Bronze layer loaders with retry/quarantine
-│   ├── transform/           # Silver and gold SQL transformations
-│   ├── validate/            # Data quality checks
-│   ├── orchestrate/         # Prefect pipeline flow
+│   ├── source/              # Download and read the UCI workbook
+│   ├── storage/             # Landing store: local folder or Azure Blob
+│   ├── ingest/              # Extract (archive + Parquet) and bronze COPY
+│   ├── transform/           # Silver and gold SQL
+│   ├── validate/            # Quality gate
+│   ├── orchestrate/         # Prefect flow
 │   ├── api/                 # FastAPI app and routers
-│   └── db/                  # Database connection
-├── tests/                   # Pytest suite (20 tests)
-├── data/
-│   ├── raw/                 # Generated CSV source files
-│   └── quarantine/          # Failed records
-└── docs/                    # Architecture diagrams and screenshots
+│   └── db/                  # Connection, schema migration, wait, run report
+├── tests/                   # Pytest suite (50 tests)
+└── docs/                    # Azure setup guide
 ```
 
 ---
@@ -290,35 +322,33 @@ retail-ops-platform/
 ## Testing
 
 ```bash
-# Run all tests
+# Unit tests only
 pytest tests/ -v
 
-# With coverage report
-pytest tests/ --cov=src --cov-report=term-missing
+# Everything, including the integration tests against a real PostgreSQL
+# (PowerShell: $env:TEST_DATABASE_URL = "...")
+createdb retail_ops_test
+TEST_DATABASE_URL=postgresql://retail:retail123@localhost:5432/retail_ops_test pytest tests/ -v
 ```
 
-**Coverage targets:** >80% on `src/transform/` and `src/validate/`
+The integration tests load a small workbook shaped like the real file (a
+cancellation, a guest checkout, postage, a duplicate line, a bad quantity,
+the overlap between the two sheets) through the real pipeline and check the
+numbers in every layer, that a second run changes nothing, and that a failed
+quality gate leaves the previous load in place.
+
+They **replace all pipeline data** in the database they connect to, so they
+only read `TEST_DATABASE_URL` and are skipped without it. Never point it at a
+database you care about. CI runs them against a PostgreSQL service container.
 
 ---
 
-## Scalability Notes
+## Data
 
-This platform is intentionally scoped as a batch ELT MVP. Here is how each
-component would evolve at production scale:
+Chen, D. (2012). *Online Retail II* [Dataset]. UCI Machine Learning
+Repository. <https://doi.org/10.24432/C5CG6D>. Licensed under CC BY 4.0.
 
-- **Ingestion** — Replace CSV files with S3/GCS event triggers. Use Spark or
-  Beam for parallel ingestion of large files.
-- **Storage** — Partition bronze tables by ingestion date. Migrate to a
-  columnar warehouse (BigQuery, Redshift, Snowflake) for analytics workloads.
-- **Transformations** — Replace raw SQL scripts with dbt for version-controlled,
-  tested, documented transformations.
-- **Orchestration** — Deploy Prefect with a dedicated server and workers instead
-  of the temporary local server. Use cloud-managed orchestration (Cloud Composer,
-  MWAA) for production.
-- **Validation** — Replace custom quality checks with Great Expectations for
-  richer validation rules and HTML reports.
-- **API** — Add authentication (OAuth2/API keys), rate limiting, and response
-  caching. Deploy behind a load balancer.
+The dataset is downloaded at run time and is not stored in this repository.
 
 ---
 
@@ -327,10 +357,12 @@ component would evolve at production scale:
 | Component | Technology |
 | --- | --- |
 | Language | Python 3.11 |
-| Database | PostgreSQL 16 |
+| Database | PostgreSQL 16 (Azure Database for PostgreSQL Flexible Server) |
+| Object storage | Azure Blob Storage |
 | Orchestration | Prefect 3.x |
+| Scheduling | GitHub Actions |
+| Infrastructure as code | Bicep |
 | API | FastAPI + Uvicorn |
-| Data processing | Pandas, SQLAlchemy |
+| Data processing | Pandas, PyArrow, SQLAlchemy |
 | Testing | Pytest |
 | Containerisation | Docker + Docker Compose |
-| Mock data | Faker |
