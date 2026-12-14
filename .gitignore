@@ -32,15 +32,16 @@ env/
 # Environment Variables
 # ========================
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # ========================
 # Project Runtime Output
 # ========================
-data/raw/**/*.csv
-data/raw/**/*.json
-data/raw/**/*.parquet
+data/raw/
+data/landing/
+data/quarantine/
+*.xlsx
 
 # ========================
 # Pytest & Coverage

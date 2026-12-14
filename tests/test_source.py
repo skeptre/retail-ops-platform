@@ -1,0 +1,82 @@
+import zipfile
+
+from src.source import online_retail
+from src.source.online_retail import read_workbook
+
+
+def test_reads_both_sheets_and_drops_the_overlap(workbook_path):
+    lines = read_workbook(workbook_path)
+    # 12 + 3 rows in the file, one of them repeated on the second sheet
+    assert len(lines) == 14
+    assert (lines['invoice'] == '536365').sum() == 1
+
+
+def test_columns_are_renamed_and_everything_is_text(workbook_path):
+    lines = read_workbook(workbook_path)
+    assert list(lines.columns) == online_retail.COLUMNS
+    first = lines.iloc[0]
+    assert first['invoice'] == '489434'
+    assert first['stock_code'] == '85048'
+    assert first['quantity'] == '12'
+    assert first['price'] == '6.95'
+    assert first['invoice_date'] == '2009-12-01 07:45:00'
+    assert first['customer_id'] in ('13085', '13085.0')
+    assert first['country'] == 'United Kingdom'
+
+
+def test_line_numbers_are_unique_and_stable(workbook_path):
+    first_read = read_workbook(workbook_path)
+    second_read = read_workbook(workbook_path)
+    assert first_read['line_no'].is_unique
+    assert first_read['line_no'].tolist() == [str(n) for n in range(1, 15)]
+    assert first_read['line_no'].tolist() == second_read['line_no'].tolist()
+
+
+def test_missing_values_stay_missing(workbook_path):
+    lines = read_workbook(workbook_path)
+    guest = lines[lines['invoice'] == '489435'].iloc[0]
+    assert guest['customer_id'] is None or guest['customer_id'] != guest['customer_id']
+
+
+def test_sha256_changes_with_content(tmp_path):
+    a = tmp_path / 'a.bin'
+    b = tmp_path / 'b.bin'
+    a.write_bytes(b'one')
+    b.write_bytes(b'two')
+    assert online_retail.sha256_of(a) == online_retail.sha256_of(a)
+    assert online_retail.sha256_of(a) != online_retail.sha256_of(b)
+
+
+def test_download_unpacks_a_zip(workbook_path, tmp_path, monkeypatch):
+    archive = tmp_path / 'dataset.zip'
+    with zipfile.ZipFile(archive, 'w') as zf:
+        zf.write(workbook_path, 'online_retail_II.xlsx')
+    _serve(monkeypatch, archive.read_bytes())
+
+    result = online_retail.download_workbook('https://example.test/data.zip', tmp_path / 'out')
+    assert result.name == 'online_retail_II.xlsx'
+    assert len(read_workbook(result)) == 14
+
+
+def test_download_accepts_a_plain_xlsx(workbook_path, tmp_path, monkeypatch):
+    _serve(monkeypatch, workbook_path.read_bytes())
+    result = online_retail.download_workbook('https://example.test/data.xlsx', tmp_path / 'out')
+    assert len(read_workbook(result)) == 14
+
+
+def _serve(monkeypatch, payload: bytes):
+    """Replace the network call with a canned response."""
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def iter_bytes(self, chunk_size=None):
+            yield payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(online_retail.httpx, 'stream', lambda *a, **k: FakeResponse())

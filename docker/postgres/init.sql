@@ -1,9 +1,18 @@
+-- Schema for the Retail & Operations Intelligence Platform.
+--
+-- This file is idempotent: every statement can run any number of times.
+-- It is applied by Docker on first start AND by src/db/migrate.py at the
+-- start of every pipeline run, so a brand-new Azure database needs no
+-- manual setup step.
+--
+-- Source data: UCI Online Retail II (one row = one invoice line).
+
 CREATE SCHEMA IF NOT EXISTS bronze;
 CREATE SCHEMA IF NOT EXISTS silver;
 CREATE SCHEMA IF NOT EXISTS gold;
 
 -- ============================================================
--- BRONZE LAYER
+-- BRONZE: raw, every source column TEXT
 -- ============================================================
 
 CREATE TABLE IF NOT EXISTS bronze.pipeline_runs (
@@ -17,109 +26,96 @@ CREATE TABLE IF NOT EXISTS bronze.pipeline_runs (
     error_message       TEXT
 );
 
-CREATE TABLE IF NOT EXISTS bronze.raw_transactions (
+ALTER TABLE bronze.pipeline_runs ADD COLUMN IF NOT EXISTS source_rows    INT;
+ALTER TABLE bronze.pipeline_runs ADD COLUMN IF NOT EXISTS source_sha256  TEXT;
+ALTER TABLE bronze.pipeline_runs ADD COLUMN IF NOT EXISTS source_origin  TEXT;
+ALTER TABLE bronze.pipeline_runs ADD COLUMN IF NOT EXISTS load_seconds   NUMERIC(10,2);
+
+CREATE TABLE IF NOT EXISTS bronze.raw_order_lines (
     _id                 BIGSERIAL PRIMARY KEY,
     _ingested_at        TIMESTAMPTZ DEFAULT NOW(),
-    _source_file        TEXT,
+    _source_sha256      TEXT,
     _is_quarantined     BOOLEAN DEFAULT FALSE,
     _quarantine_reason  TEXT,
-    transaction_id      TEXT,
-    store_id            TEXT,
-    product_id          TEXT,
+    source_sheet        TEXT,
+    line_no             TEXT,
+    invoice             TEXT,
+    stock_code          TEXT,
+    description         TEXT,
     quantity            TEXT,
-    unit_price          TEXT,
-    transaction_ts      TEXT,
-    payment_method      TEXT,
-    cashier_id          TEXT
-);
-
-CREATE TABLE IF NOT EXISTS bronze.raw_inventory (
-    _id                 BIGSERIAL PRIMARY KEY,
-    _ingested_at        TIMESTAMPTZ DEFAULT NOW(),
-    _source_file        TEXT,
-    _is_quarantined     BOOLEAN DEFAULT FALSE,
-    _quarantine_reason  TEXT,
-    store_id            TEXT,
-    product_id          TEXT,
-    stock_level         TEXT,
-    reorder_point       TEXT,
-    last_restocked      TEXT,
-    supplier_id         TEXT
-);
-
-CREATE TABLE IF NOT EXISTS bronze.raw_stores (
-    _id                 BIGSERIAL PRIMARY KEY,
-    _ingested_at        TIMESTAMPTZ DEFAULT NOW(),
-    _source_file        TEXT,
-    store_id            TEXT,
-    store_name          TEXT,
-    city                TEXT,
-    region              TEXT,
-    store_type          TEXT,
-    opened_date         TEXT
+    invoice_date        TEXT,
+    price               TEXT,
+    customer_id         TEXT,
+    country             TEXT
 );
 
 -- ============================================================
--- SILVER LAYER
+-- SILVER: typed, classified, one row per invoice line
 -- ============================================================
 
-CREATE TABLE IF NOT EXISTS silver.stores (
-    store_id        INT PRIMARY KEY,
-    store_name      TEXT NOT NULL,
-    city            TEXT,
-    region          TEXT,
-    store_type      TEXT,
-    opened_date     DATE,
-    _transformed_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS silver.transactions (
-    transaction_id  UUID PRIMARY KEY,
-    store_id        INT NOT NULL,
-    product_id      INT NOT NULL,
+CREATE TABLE IF NOT EXISTS silver.order_lines (
+    line_no         BIGINT PRIMARY KEY,          -- position in the source file, stable across reloads
+    invoice_no      TEXT NOT NULL,
+    stock_code      TEXT NOT NULL,
     quantity        INT NOT NULL,
-    unit_price      NUMERIC(10,2) NOT NULL,
-    total_amount    NUMERIC(10,2),
-    transaction_ts  TIMESTAMPTZ NOT NULL,
-    payment_method  TEXT,
-    cashier_id      INT,
-    _bronze_id      BIGINT REFERENCES bronze.raw_transactions(_id),
+    unit_price      NUMERIC(12,3) NOT NULL,
+    line_amount     NUMERIC(14,2) NOT NULL,
+    invoice_ts      TIMESTAMP NOT NULL,          -- UK local time, the source has no timezone
+    invoice_date    DATE NOT NULL,
+    customer_id     INT,                         -- NULL = guest checkout
+    country         TEXT NOT NULL,
+    line_type       TEXT NOT NULL CHECK (line_type IN ('sale', 'cancellation', 'adjustment')),
+    is_product      BOOLEAN NOT NULL,            -- FALSE for postage, fees, manual entries
+    _bronze_id      BIGINT,
     _transformed_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS silver.inventory (
-    store_id         INT NOT NULL,
-    product_id       INT NOT NULL,
-    stock_level      INT NOT NULL,
-    reorder_point    INT NOT NULL,
-    is_below_reorder BOOLEAN,
-    last_restocked   DATE,
-    supplier_id      INT,
-    _transformed_at  TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (store_id, product_id)
+CREATE INDEX IF NOT EXISTS ix_order_lines_invoice_date ON silver.order_lines (invoice_date);
+CREATE INDEX IF NOT EXISTS ix_order_lines_stock_code   ON silver.order_lines (stock_code);
+
+CREATE TABLE IF NOT EXISTS silver.markets (
+    country          TEXT PRIMARY KEY,
+    is_domestic      BOOLEAN NOT NULL,
+    first_order_date DATE,
+    last_order_date  DATE,
+    _transformed_at  TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS silver.products (
+    stock_code           TEXT PRIMARY KEY,
+    description          TEXT,
+    description_variants INT,
+    is_product           BOOLEAN NOT NULL,
+    first_seen           DATE,
+    last_seen            DATE,
+    _transformed_at      TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- ============================================================
--- GOLD LAYER
+-- GOLD: aggregated for the API
 -- ============================================================
 
-CREATE TABLE IF NOT EXISTS gold.daily_store_sales (
-    report_date       DATE NOT NULL,
-    store_id          INT NOT NULL,
-    store_name        TEXT,
-    total_revenue     NUMERIC(12,2),
-    transaction_count INT,
-    avg_basket_size   NUMERIC(10,2),
-    _refreshed_at     TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (report_date, store_id)
+CREATE TABLE IF NOT EXISTS gold.daily_market_sales (
+    report_date     DATE NOT NULL,
+    country         TEXT NOT NULL,
+    gross_revenue   NUMERIC(14,2),
+    returns_value   NUMERIC(14,2),
+    net_revenue     NUMERIC(14,2),
+    order_count     INT,
+    units_sold      INT,
+    avg_order_value NUMERIC(12,2),
+    _refreshed_at   TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (report_date, country)
 );
 
-CREATE TABLE IF NOT EXISTS gold.inventory_health (
-    snapshot_date          DATE NOT NULL,
-    store_id               INT NOT NULL,
-    products_below_reorder INT,
-    total_products         INT,
-    reorder_rate           NUMERIC(5,2),
-    _refreshed_at          TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (snapshot_date, store_id)
+CREATE TABLE IF NOT EXISTS gold.product_returns (
+    report_month   DATE NOT NULL,
+    stock_code     TEXT NOT NULL,
+    description    TEXT,
+    units_sold     INT,
+    units_returned INT,
+    returns_value  NUMERIC(14,2),
+    return_rate    NUMERIC(7,2),                 -- units_returned / units_sold * 100, NULL when nothing sold
+    _refreshed_at  TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (report_month, stock_code)
 );
