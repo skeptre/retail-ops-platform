@@ -1,18 +1,22 @@
 # Retail & Operations Intelligence Platform
 
 [![CI](https://github.com/skeptre/retail-ops-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/skeptre/retail-ops-platform/actions/workflows/ci.yml)
-[![Weekly pipeline](https://github.com/skeptre/retail-ops-platform/actions/workflows/weekly-pipeline.yml/badge.svg)](https://github.com/skeptre/retail-ops-platform/actions/workflows/weekly-pipeline.yml)
 [![Python](https://img.shields.io/badge/Python-3.11+-blue)](https://python.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-blue)](https://postgresql.org)
 [![Prefect](https://img.shields.io/badge/Prefect-3.x-blue)](https://prefect.io)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-green)](https://fastapi.tiangolo.com)
 
 An ELT data platform for an online retailer, built on real transaction data.
-Every week a GitHub Actions run downloads the
+It downloads the
 [UCI Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii)
 dataset (about 1.07 million invoice lines from a UK gift-ware retailer,
-December 2009 to December 2011), archives it in Azure Blob Storage, and loads
-it through bronze, silver and gold layers in Azure Database for PostgreSQL.
+December 2009 to December 2011) and loads it through bronze, silver and gold
+layers in PostgreSQL, with a quality gate that rolls back a bad load.
+
+**Status:** runs locally with Docker today. The weekly run in Azure (Blob
+Storage and Azure Database for PostgreSQL, scheduled by GitHub Actions) is
+built and documented below, but not switched on yet. Until it is, the weekly
+workflow skips itself.
 
 ---
 
