@@ -23,13 +23,11 @@ def prefect_harness():
 
 
 @pytest.fixture
-def setup(engine, workbook_path, tmp_path, small_data_gate, monkeypatch):
+def setup(engine, empty_pipeline, workbook_path, tmp_path, small_data_gate, monkeypatch):
     monkeypatch.setenv('LANDING_MODE', 'local')
     monkeypatch.setenv('LANDING_DIR', str(tmp_path / 'landing'))
     monkeypatch.setattr('src.orchestrate.pipeline_flow.get_engine', lambda: engine)
     monkeypatch.setattr(pipeline_flow.task_load, 'retry_delay_seconds', 0)
-    with engine.begin() as conn:
-        conn.execute(text("DELETE FROM bronze.pipeline_runs"))
     return engine
 
 
@@ -53,7 +51,7 @@ def test_the_flow_refuses_to_start_while_another_run_holds_the_lock(setup, workb
 
 def test_the_flow_holds_the_lock_while_it_loads(setup, workbook_path, monkeypatch):
     seen = []
-    real = pipeline_flow.reload
+    real = pipeline_flow.replay
 
     def spy(engine, extracted, *args, **kwargs):
         try:
@@ -63,16 +61,16 @@ def test_the_flow_holds_the_lock_while_it_loads(setup, workbook_path, monkeypatc
             seen.append('second run refused')
         return real(engine, extracted, *args, **kwargs)
 
-    monkeypatch.setattr(pipeline_flow, 'reload', spy)
+    monkeypatch.setattr(pipeline_flow, 'replay', spy)
     run_flow(workbook_path)
     assert seen == ['second run refused']
 
 
 def test_the_flow_hands_its_lock_to_the_load(setup, workbook_path, monkeypatch):
     """A load that loses the lock must stop before it commits."""
-    real = pipeline_flow.reload
+    real = pipeline_flow.replay
 
-    def lose_the_lock_then_load(engine, extracted, lock=None, *args, **kwargs):
+    def lose_the_lock_then_load(engine, extracted, *args, lock=None, **kwargs):
         assert lock is not None, 'the flow did not pass its lock to the load'
         with engine.begin() as conn:
             conn.execute(text("""
@@ -80,9 +78,9 @@ def test_the_flow_hands_its_lock_to_the_load(setup, workbook_path, monkeypatch):
                 WHERE locktype = 'advisory' AND objid = :id AND granted
                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
             """), {'id': RUN_LOCK_ID})
-        return real(engine, extracted, lock, *args, **kwargs)
+        return real(engine, extracted, *args, lock=lock, **kwargs)
 
-    monkeypatch.setattr(pipeline_flow, 'reload', lose_the_lock_then_load)
+    monkeypatch.setattr(pipeline_flow, 'replay', lose_the_lock_then_load)
     with pytest.raises(PipelineError, match='lock was lost'):
         run_flow(workbook_path)
     assert last_run(setup).status == 'failed'
@@ -100,7 +98,7 @@ def test_a_run_killed_earlier_is_marked_interrupted(setup, workbook_path):
 
 
 def test_a_dropped_connection_during_the_load_is_retried(setup, workbook_path, monkeypatch):
-    real = pipeline_flow.reload
+    real = pipeline_flow.replay
     attempts = []
 
     def flaky(*args, **kwargs):
@@ -109,7 +107,7 @@ def test_a_dropped_connection_during_the_load_is_retried(setup, workbook_path, m
             raise OperationalError('SELECT 1', {}, Exception('server closed the connection unexpectedly'))
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(pipeline_flow, 'reload', flaky)
+    monkeypatch.setattr(pipeline_flow, 'replay', flaky)
     stats = run_flow(workbook_path)
     assert len(attempts) == 2
     assert stats['records_loaded'] == 13
@@ -123,16 +121,13 @@ def test_a_failed_check_is_not_retried(setup, workbook_path, monkeypatch):
         attempts.append(1)
         raise PipelineError('Quality checks failed')
 
-    monkeypatch.setattr(pipeline_flow, 'reload', bad)
+    monkeypatch.setattr(pipeline_flow, 'replay', bad)
     with pytest.raises(PipelineError):
         run_flow(workbook_path)
     assert len(attempts) == 1
 
 
-def test_every_run_looks_for_a_new_file_even_when_one_is_loaded(setup, workbook_path, monkeypatch):
-    run_flow(workbook_path)  # first load from a file: the archive now holds it
-    assert last_run(setup).source_origin == 'file'
-
+def count_downloads(monkeypatch, workbook_path):
     downloads = []
     real = online_retail.download_workbook
 
@@ -142,7 +137,38 @@ def test_every_run_looks_for_a_new_file_even_when_one_is_loaded(setup, workbook_
 
     monkeypatch.setattr(online_retail, 'download_workbook', counting)
     _serve(monkeypatch, workbook_path.read_bytes())
+    return downloads
+
+
+def test_a_normal_run_reads_the_archive_and_does_not_download(setup, workbook_path, monkeypatch):
+    run_flow(workbook_path)  # first load from a file: the archive now holds it
+    assert last_run(setup).source_origin == 'file'
+
+    downloads = count_downloads(monkeypatch, workbook_path)
     run_flow(None, source_url='https://example.test/data.xlsx')
+
+    assert downloads == []
+    assert last_run(setup).source_origin == 'archive'
+
+
+def test_a_full_reload_looks_for_a_new_file(setup, workbook_path, monkeypatch):
+    run_flow(workbook_path)
+
+    downloads = count_downloads(monkeypatch, workbook_path)
+    run_flow(None, source_url='https://example.test/data.xlsx', full_reload=True)
 
     assert downloads == [1]
     assert last_run(setup).source_origin == 'download'
+
+
+def test_a_bad_file_is_not_retried_by_the_extract_task(setup, monkeypatch):
+    attempts = []
+
+    def refuse(*args, **kwargs):
+        attempts.append(1)
+        raise PipelineError('The download is not a zip or Excel file')
+
+    monkeypatch.setattr(pipeline_flow, 'extract', refuse)
+    with pytest.raises(PipelineError, match='not a zip'):
+        run_flow(None, source_url='https://example.test/data.xlsx')
+    assert attempts == [1]

@@ -46,6 +46,10 @@ def test_loaded_weeks_are_not_due_again():
     assert due == [online_retail.FIRST_WEEK + timedelta(weeks=n) for n in (2, 3)]
 
 
+def test_without_a_business_date_every_week_is_due():
+    assert replay.weeks_due(None, []) == replay.all_weeks()
+
+
 def test_no_week_is_due_after_the_last_one_is_loaded():
     everything = replay.weeks_due(date(2030, 1, 1), [])
     assert everything[-1] == online_retail.LAST_WEEK

@@ -8,6 +8,7 @@ as if the data were arriving week by week. The business date is today minus
 meets a real calendar that is 16 years later.
 """
 from datetime import date, timedelta
+from typing import Optional
 
 import pandas as pd
 
@@ -27,16 +28,16 @@ def all_weeks() -> list:
     return [first + timedelta(weeks=n) for n in range((last - first).days // 7 + 1)]
 
 
-def weeks_due(business_date: date, loaded) -> list:
+def weeks_due(business_date: Optional[date], loaded) -> list:
     """Weeks that have ended before the business date and are not loaded yet.
 
     A week is over once its Sunday is before the business date. Counting from
     what is already loaded (not from "the next week") lets one run catch up
-    after missed runs.
+    after missed runs. Without a business date every week counts.
     """
     done = set(loaded)
     return [week for week in all_weeks()
-            if week + timedelta(days=6) < business_date and week not in done]
+            if (business_date is None or week + timedelta(days=6) < business_date) and week not in done]
 
 
 def split_weeks(lines: pd.DataFrame) -> dict:

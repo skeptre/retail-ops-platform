@@ -133,3 +133,13 @@ def empty_pipeline(engine):
         conn.execute(text('DELETE FROM bronze.pipeline_runs'))
         conn.execute(text('TRUNCATE silver.order_lines, bronze.raw_order_lines RESTART IDENTITY'))
     return engine
+
+
+@pytest.fixture
+def five_weeks(empty_pipeline, small_data_gate, monkeypatch):
+    """Treat 1 to 5 weeks of March 2010 as the whole file, on top of an empty database."""
+    from src.source import online_retail
+    from tests.lines import W1, W5
+
+    monkeypatch.setattr(online_retail, 'FIRST_WEEK', W1)
+    monkeypatch.setattr(online_retail, 'LAST_WEEK', W5)

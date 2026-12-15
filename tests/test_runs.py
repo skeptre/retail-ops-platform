@@ -111,7 +111,7 @@ def test_a_lost_lock_stops_the_load_before_it_commits(engine, small_data_gate):
             raise PipelineError('The run lock was lost')
 
     with pytest.raises(PipelineError, match='lost'):
-        reload(engine, Extract(lines=lines, sha256='x', origin='file'), LostLock())
+        reload(engine, Extract(lines=lines, sha256='x', origin='file'), lock=LostLock())
     assert scalar(engine, 'SELECT COUNT(*) FROM bronze.raw_order_lines') == before
 
 
@@ -122,7 +122,7 @@ def scalar(engine, sql):
 
 # ---- what a run records ---------------------------------------------------
 
-def test_loaded_source_is_the_last_successful_run(engine):
+def test_loaded_source_is_the_last_successful_run(engine, empty_pipeline):
     with engine.begin() as conn:
         conn.execute(text("""
             INSERT INTO bronze.pipeline_runs (flow_name, status, started_at, source_sha256)
@@ -144,7 +144,7 @@ def run_flow(engine, workbook_path, tmp_path, monkeypatch):
 
 
 def test_a_failed_run_stores_a_safe_message_the_sha_and_the_row_count(
-        engine, workbook_path, tmp_path, small_data_gate, monkeypatch):
+        engine, empty_pipeline, workbook_path, tmp_path, small_data_gate, monkeypatch):
     monkeypatch.setenv('MAX_QUARANTINE_PCT', '0')   # the fixture has one bad line
     with engine.begin() as conn:
         conn.execute(text("DELETE FROM bronze.pipeline_runs WHERE started_at > NOW() - INTERVAL '1 hour'"))
@@ -161,11 +161,11 @@ def test_a_failed_run_stores_a_safe_message_the_sha_and_the_row_count(
     assert run.source_rows == 14
 
 
-def test_an_unexpected_error_stores_only_its_type(engine, workbook_path, tmp_path, small_data_gate, monkeypatch):
+def test_an_unexpected_error_stores_only_its_type(engine, empty_pipeline, workbook_path, tmp_path, small_data_gate, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError('password=secretpw host=10.0.0.4')
 
-    monkeypatch.setattr('src.orchestrate.pipeline_flow.reload', boom)
+    monkeypatch.setattr('src.orchestrate.pipeline_flow.replay', boom)
     with pytest.raises(RuntimeError):
         run_flow(engine, workbook_path, tmp_path, monkeypatch)
     message = scalar(engine, 'SELECT error_message FROM bronze.pipeline_runs ORDER BY started_at DESC LIMIT 1')
@@ -264,7 +264,7 @@ def test_a_load_does_not_start_without_the_lock(engine, small_data_gate, monkeyp
             raise PipelineError('The run lock was lost')
 
     with pytest.raises(PipelineError, match='lost'):
-        reload(engine, tiny_extract(), LostLock())
+        reload(engine, tiny_extract(), lock=LostLock())
     assert started == []
 
 

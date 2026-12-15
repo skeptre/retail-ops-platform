@@ -43,11 +43,21 @@ SELECT EXISTS (
 )
 """
 
-LOADED_SOURCE_SQL = """
+# The newest loaded week tells which file and which rules built the data.
+LOADED_WEEK_SQL = """
+SELECT source_sha256, rules_version FROM bronze.loaded_weeks ORDER BY week_start DESC LIMIT 1
+"""
+
+# Data loaded by older code has no loaded_weeks. The last successful run still
+# knows the file, and silver is not empty.
+LAST_SUCCESS_SQL = """
 SELECT source_sha256 FROM bronze.pipeline_runs
 WHERE status = 'success' AND source_sha256 IS NOT NULL
 ORDER BY started_at DESC LIMIT 1
 """
+
+OLD_ROWS_SQL = 'SELECT EXISTS (SELECT 1 FROM silver.order_lines)'
+
 
 
 class RunLock:
@@ -108,10 +118,16 @@ def mark_dead_runs(conn) -> int:
 
 
 def loaded_source(engine) -> Optional[tuple]:
-    """(sha256, rules_version) of the data in the database, or None.
+    """(sha256, rules_version) of the data in the database, or None for an empty one.
 
-    Round 1 only knows the last successful run, so the rules version is None.
+    Weeks loaded by this code say it exactly. Data loaded by older code has no
+    loaded weeks: its file is the last successful run's (the sha can be None
+    for the oldest code) and its rules version is None, which means "upgrade".
     """
     with engine.connect() as conn:
-        sha = conn.execute(text(LOADED_SOURCE_SQL)).scalar()
-    return (sha, None) if sha else None
+        week = conn.execute(text(LOADED_WEEK_SQL)).fetchone()
+        if week:
+            return week.source_sha256, week.rules_version
+        sha = conn.execute(text(LAST_SUCCESS_SQL)).scalar()
+        has_old_rows = conn.execute(text(OLD_ROWS_SQL)).scalar()
+    return (sha, None) if sha or has_old_rows else None

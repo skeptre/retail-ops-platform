@@ -1,23 +1,29 @@
-"""Weekly full reload of UCI Online Retail II.
+"""Weekly replay of UCI Online Retail II.
 
-    extract (download -> Blob raw -> Parquet landing)
-        -> one database transaction:
-               clear bronze / silver / gold
-               COPY into bronze
-               build silver, then gold
+    extract (download -> Blob raw -> Parquet landing, or the archive of the loaded file)
+        -> for each business week that is due, one database transaction:
+               add the week to bronze
+               rebuild silver, then the slice of gold the week touches
                run the quality gate
-        -> record the run in bronze.pipeline_runs
+               record the week as loaded
+        -> the last transaction also records the run as a success
 
-Everything that changes data happens in ONE transaction. Either the whole new
-load becomes visible, or (on any error, including a failed quality check) it
-rolls back and the previous load stays untouched. That is also what makes a
-re-run idempotent: running twice leaves exactly the same rows as running once.
+The file is static, so each run behaves as if the data were arriving week by
+week: it loads the weeks whose business date has come and skips the weeks that
+are already loaded. A full reload (--full-reload) clears everything and loads
+all due weeks in ONE transaction.
+
+Everything that changes data happens inside a transaction. A week that fails
+the gate rolls back alone: the weeks before it stay, it and the ones after are
+not loaded, and the next run starts with it again. Running the same business
+date twice loads nothing the second time.
 """
 import argparse
 import logging
 import os
 import time
 import uuid
+from datetime import date
 from pathlib import Path
 from typing import Optional
 
@@ -30,10 +36,10 @@ from sqlalchemy import text
 from src.db.connection import get_engine
 from src.db.migrate import apply_schema
 from src.db.runs import loaded_source, mark_dead_runs, run_lock
-from src.errors import hide_database_errors, is_connection_error, safe_error
+from src.errors import PipelineError, hide_database_errors, is_connection_error, safe_error
 from src.ingest import load_order_lines
 from src.ingest.extract import Extract, extract
-from src.orchestrate import replay
+from src.orchestrate import replay as schedule
 from src.source import online_retail
 from src.source.online_retail import DEFAULT_SOURCE_URL
 from src.storage import get_store
@@ -82,20 +88,36 @@ SET status = 'success',
     records_quarantined = :records_quarantined,
     load_seconds = :load_seconds,
     source_sha256 = :sha256,
-    source_origin = :origin
+    source_origin = :origin,
+    covered_from = :covered_from,
+    covered_to = :covered_to,
+    note = :note
 WHERE run_id = :run_id
 """
 
+PROGRESS_SQL = """
+UPDATE bronze.pipeline_runs SET covered_from = :covered_from, covered_to = :covered_to WHERE run_id = :run_id
+"""
 
-@task(retries=2, retry_delay_seconds=30, name='extract', cache_policy=NO_CACHE)
-def task_extract(source_url: str, source_file: Optional[str], loaded: Optional[str]) -> Extract:
+# The days the database holds: the first loaded Monday to the last loaded Sunday.
+COVERED_SQL = 'SELECT MIN(week_start), MAX(week_start) + 6 FROM bronze.loaded_weeks'
+
+
+def _is_not_a_pipeline_error(task, task_run, state) -> bool:
+    """A bad file or a changed source fails the same way again; only network trouble is worth a retry."""
+    return not isinstance(state.result(raise_on_failure=False), PipelineError)
+
+
+@task(retries=2, retry_delay_seconds=30, retry_condition_fn=_is_not_a_pipeline_error,
+      name='extract', cache_policy=NO_CACHE)
+def task_extract(source_url: str, source_file: Optional[str], loaded: Optional[str], refresh: bool) -> Extract:
     logger = get_run_logger()
     result = extract(
         get_store(),
         source_url=source_url,
         source_file=Path(source_file) if source_file else None,
         loaded_sha=loaded,
-        refresh=True,  # every run is still a full reload, so it looks for a new file
+        refresh=refresh,
     )
     logger.info(f'Extracted {len(result.lines):,} lines from {result.origin}')
     return result
@@ -108,6 +130,8 @@ def load_weeks(conn, by_week: dict, weeks: list, sha256: str, run_id: Optional[s
     only for the days and months these weeks touch. The quality gate runs last,
     so a failed check rolls the whole transaction back.
     """
+    if not weeks:
+        return {'source_rows': 0, 'records_loaded': 0, 'records_quarantined': 0}
     source_rows = sum(load_order_lines.load(conn, by_week[week], sha256) for week in weeks)
     loaded, quarantined = silver_order_lines.run(conn, weeks)
     silver_dimensions.run(conn)
@@ -124,16 +148,92 @@ def load_weeks(conn, by_week: dict, weeks: list, sha256: str, run_id: Optional[s
     return {'source_rows': source_rows, 'records_loaded': loaded, 'records_quarantined': quarantined}
 
 
-def reload(engine, extracted: Extract, lock=None, run_id: Optional[str] = None) -> dict:
-    """Replace bronze, silver and gold with the extracted lines, atomically.
+def _run_note(conn, weeks_loaded: int, verb: str) -> str:
+    done = conn.execute(text('SELECT EXISTS (SELECT 1 FROM bronze.loaded_weeks WHERE week_start = :last)'),
+                        {'last': online_retail.LAST_WEEK}).scalar()
+    if not weeks_loaded:
+        return 'replay complete' if done else 'nothing new to load'
+    note = f'{verb} {weeks_loaded} week{"" if weeks_loaded == 1 else "s"}'
+    return f'{note}; replay complete' if done else note
 
-    lock is the run lock. It is checked before the load starts and again just
-    before the commit: a run that has lost its lock may have a second run
-    working beside it, so it must not commit.
+
+def _record_success(conn, run_id: str, extracted: Extract, stats: dict, verb: str, started: float) -> None:
+    """Write the success row. Called inside the transaction of the run's last load."""
+    covered_from, covered_to = conn.execute(text(COVERED_SQL)).fetchone()
+    stats['load_seconds'] = round(time.monotonic() - started, 2)
+    conn.execute(text(SUCCESS_SQL), {
+        **{key: stats[key] for key in ('source_rows', 'records_loaded', 'records_quarantined', 'load_seconds')},
+        'sha256': extracted.sha256, 'origin': extracted.origin, 'run_id': run_id,
+        'covered_from': covered_from, 'covered_to': covered_to,
+        'note': _run_note(conn, stats['weeks_loaded'], verb),
+    })
+
+
+def _record_progress(conn, run_id: str) -> None:
+    """After each week of a longer run, show how far the database has got."""
+    covered_from, covered_to = conn.execute(text(COVERED_SQL)).fetchone()
+    conn.execute(text(PROGRESS_SQL), {'covered_from': covered_from, 'covered_to': covered_to, 'run_id': run_id})
+
+
+def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Optional[str] = None,
+           lock=None) -> dict:
+    """Load every week that is due and not loaded yet, one transaction per week.
+
+    business_date None means every week of the file. lock is the run lock: it
+    is checked before each week and again just before each commit, because a
+    run that has lost its lock may have a second run working beside it.
 
     run_id is the run's row in bronze.pipeline_runs. Its 'success' is written
-    inside the same transaction as the data, so the data and the record of it
-    become visible together, or not at all.
+    inside the transaction of the last week, so the data and the record of it
+    become visible together. A run with nothing due still writes it.
+    """
+    started = time.monotonic()
+    by_week = schedule.split_weeks(extracted.lines)
+    due = schedule.weeks_due(business_date, _loaded_weeks(engine))
+    stats = {'source_rows': 0, 'records_loaded': 0, 'records_quarantined': 0, 'weeks_loaded': 0}
+
+    for position, week in enumerate(due):
+        if lock:
+            lock.check()
+        with engine.begin() as conn:
+            # The list was made before the lock check and the wait for the
+            # transaction, so look again: a loaded week must never load twice.
+            if not _is_loaded(conn, week):
+                week_stats = load_weeks(conn, by_week, [week], extracted.sha256, run_id)
+                for key, value in week_stats.items():
+                    stats[key] += value
+                stats['weeks_loaded'] += 1
+            if run_id and position == len(due) - 1:
+                _record_success(conn, run_id, extracted, stats, 'loaded', started)
+            elif run_id:
+                _record_progress(conn, run_id)
+            if lock:
+                lock.check()
+
+    if run_id and not due:
+        with engine.begin() as conn:
+            _record_success(conn, run_id, extracted, stats, 'loaded', started)
+    stats['load_seconds'] = round(time.monotonic() - started, 2)
+    return stats
+
+
+def _loaded_weeks(engine) -> list:
+    with engine.connect() as conn:
+        return [row[0] for row in conn.execute(text('SELECT week_start FROM bronze.loaded_weeks'))]
+
+
+def _is_loaded(conn, week: date) -> bool:
+    return conn.execute(text('SELECT EXISTS (SELECT 1 FROM bronze.loaded_weeks WHERE week_start = :week)'),
+                        {'week': week}).scalar()
+
+
+def reload(engine, extracted: Extract, business_date: Optional[date] = None, run_id: Optional[str] = None,
+           lock=None) -> dict:
+    """Replace bronze, silver and gold with every due week, in ONE transaction.
+
+    Used for a full reload and for the first load over data that older code
+    left behind: the API sees the old rows until the commit and the new ones
+    after it, never less. If anything fails the old data stays untouched.
     """
     started = time.monotonic()
     if lock:
@@ -141,18 +241,19 @@ def reload(engine, extracted: Extract, lock=None, run_id: Optional[str] = None) 
         # rather than load a million rows and fail at the end.
         lock.check()
 
+    by_week = schedule.split_weeks(extracted.lines)
+    weeks = schedule.weeks_due(business_date, [])
     with engine.begin() as conn:
         for statement in CLEAR_STATEMENTS:
             conn.execute(text(statement))
-        by_week = replay.split_weeks(extracted.lines)
-        stats = load_weeks(conn, by_week, list(by_week), extracted.sha256, run_id)
-        stats['load_seconds'] = round(time.monotonic() - started, 2)
+        stats = load_weeks(conn, by_week, weeks, extracted.sha256, run_id)
+        stats['weeks_loaded'] = len(weeks)
         if run_id:
-            conn.execute(text(SUCCESS_SQL), {**stats, 'sha256': extracted.sha256, 'origin': extracted.origin,
-                                             'run_id': run_id})
+            _record_success(conn, run_id, extracted, stats, 'reloaded', started)
         if lock:
             lock.check()
 
+    stats['load_seconds'] = round(time.monotonic() - started, 2)
     return stats
 
 
@@ -167,10 +268,13 @@ def _is_worth_retrying(task, task_run, state) -> bool:
     name='load-transform-validate',
     cache_policy=NO_CACHE,
 )
-def task_load(engine, extracted: Extract, lock, run_id: str) -> dict:
+def task_load(engine, extracted: Extract, mode: str, business_date: Optional[date], lock, run_id: str) -> dict:
     logger = get_run_logger()
     with hide_database_errors():
-        stats = reload(engine, extracted, lock, run_id)
+        if mode == 'reload':
+            stats = reload(engine, extracted, business_date, run_id=run_id, lock=lock)
+        else:
+            stats = replay(engine, extracted, business_date, run_id=run_id, lock=lock)
     logger.info(f'Load committed: {stats}')
     return stats
 
@@ -192,24 +296,63 @@ def record_failure(engine, run_id: str, exc: BaseException) -> None:
         logging.getLogger(__name__).warning(f'Could not record the failure ({type(write_error).__name__})')
 
 
-def record_source(engine, run_id: str, extracted: Extract) -> None:
-    """Save the file's hash and size as soon as it is known, so a failed run has them."""
+def record_run_plan(engine, run_id: str, extracted: Extract, mode: str, business_date: Optional[date]) -> None:
+    """Save the file's hash and size and what the run set out to do, so a failed run has them."""
     with engine.begin() as conn:
         conn.execute(text("""
             UPDATE bronze.pipeline_runs
-            SET source_sha256 = :sha256, source_origin = :origin, source_rows = :rows
+            SET source_sha256 = :sha256, source_origin = :origin, source_rows = :rows,
+                mode = :mode, business_date = :business_date
             WHERE run_id = :run_id
-        """), {'sha256': extracted.sha256, 'origin': extracted.origin,
-               'rows': len(extracted.lines), 'run_id': run_id})
+        """), {'sha256': extracted.sha256, 'origin': extracted.origin, 'rows': len(extracted.lines),
+               'mode': mode, 'business_date': business_date, 'run_id': run_id})
+
+
+def choose_mode(loaded: Optional[tuple], full_reload: bool) -> str:
+    """'reload' for a full reload, and for data that older code loaded (no rules version).
+
+    That data has no loaded weeks, so it is replaced in one transaction: the
+    API keeps serving the old rows until the new ones are ready.
+    """
+    older_data = loaded is not None and loaded[1] is None
+    return 'reload' if full_reload or older_data else 'replay'
+
+
+def check_rules(loaded: Optional[tuple], mode: str) -> None:
+    """Stop before anything is read or changed if the loaded weeks were built by other rules."""
+    if mode == 'replay' and loaded and loaded[1] != online_retail.RULES_VERSION:
+        raise PipelineError(
+            f'The loaded weeks were built with rules version {loaded[1]}, this code has version '
+            f'{online_retail.RULES_VERSION}. Run with --full-reload to rebuild them'
+        )
+
+
+def check_source(loaded: Optional[tuple], extracted: Extract, accept_new_source: bool) -> None:
+    """Stop if the file is not the one that is loaded, unless a full reload was told to take it."""
+    if loaded and loaded[0] and loaded[0] != extracted.sha256 and not accept_new_source:
+        raise PipelineError(
+            f'The source file ({extracted.sha256[:12]}) is not the one loaded ({loaded[0][:12]}). '
+            'Run with --full-reload --accept-new-source to load the new file'
+        )
 
 
 @flow(name=FLOW_NAME)
-def run_pipeline(source_url: Optional[str] = None, source_file: Optional[str] = None):
+def run_pipeline(
+    source_url: Optional[str] = None,
+    source_file: Optional[str] = None,
+    business_date: Optional[date] = None,
+    all_weeks: bool = False,
+    full_reload: bool = False,
+    accept_new_source: bool = False,
+):
     # Everything, including connecting, runs inside this block: a database
     # error must reach Prefect's log and the command line only as a DatabaseError.
     with hide_database_errors():
         engine = get_engine()
         source_url = source_url or os.getenv('SOURCE_URL') or DEFAULT_SOURCE_URL
+        if not all_weeks and business_date is None:
+            business_date = schedule.business_date_for(date.today())
+        business_date = None if all_weeks else business_date
 
         with run_lock(engine) as lock:
             apply_schema(engine)
@@ -224,9 +367,14 @@ def run_pipeline(source_url: Optional[str] = None, source_file: Optional[str] = 
 
             try:
                 loaded = loaded_source(engine)
-                extracted = task_extract(source_url, source_file, loaded[0] if loaded else None)
-                record_source(engine, run_id, extracted)
-                stats = task_load(engine, extracted, lock, run_id)
+                mode = choose_mode(loaded, full_reload)
+                check_rules(loaded, mode)
+                # A normal run reads the archived copy of the loaded file and
+                # downloads nothing. Only a full reload looks for a new file.
+                extracted = task_extract(source_url, source_file, loaded[0] if loaded else None, full_reload)
+                record_run_plan(engine, run_id, extracted, mode, business_date)
+                check_source(loaded, extracted, full_reload and accept_new_source)
+                stats = task_load(engine, extracted, mode, business_date, lock, run_id)
             except Exception as exc:
                 record_failure(engine, run_id, exc)
                 raise
@@ -234,12 +382,30 @@ def run_pipeline(source_url: Optional[str] = None, source_file: Optional[str] = 
         return stats
 
 
-def main():
-    parser = argparse.ArgumentParser(description='Run the retail ops pipeline (full reload).')
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description='Run the retail ops pipeline: load the next business weeks.')
+    when = parser.add_mutually_exclusive_group()
+    when.add_argument('--business-date', type=date.fromisoformat, metavar='YYYY-MM-DD',
+                      help='Load the weeks that ended before this date (default: today minus 835 weeks)')
+    when.add_argument('--all-weeks', action='store_true', help='Load every week of the file')
+    parser.add_argument('--full-reload', action='store_true',
+                        help='Clear everything and load all due weeks in one transaction')
+    parser.add_argument('--accept-new-source', action='store_true',
+                        help='With --full-reload: load a source file that differs from the loaded one')
     parser.add_argument('--source-file', help='Use a local .xlsx instead of downloading it')
     parser.add_argument('--source-url', help='Override the dataset download URL')
-    args = parser.parse_args()
-    run_pipeline(source_url=args.source_url, source_file=args.source_file)
+    args = parser.parse_args(argv)
+    if args.accept_new_source and not args.full_reload:
+        parser.error('--accept-new-source only works together with --full-reload')
+    return args
+
+
+def main():
+    args = parse_args()
+    run_pipeline(
+        source_url=args.source_url, source_file=args.source_file, business_date=args.business_date,
+        all_weeks=args.all_weeks, full_reload=args.full_reload, accept_new_source=args.accept_new_source,
+    )
 
 
 if __name__ == '__main__':

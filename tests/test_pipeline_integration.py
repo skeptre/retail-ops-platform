@@ -161,7 +161,7 @@ def test_failed_quality_gate_keeps_the_previous_load(engine, extracted, loaded, 
     assert counts(engine) == before
 
 
-def test_flow_records_the_run(engine, workbook_path, tmp_path, small_data_gate, monkeypatch):
+def test_flow_records_the_run(engine, empty_pipeline, workbook_path, tmp_path, small_data_gate, monkeypatch):
     from prefect.testing.utilities import prefect_test_harness
 
     from src.orchestrate.pipeline_flow import run_pipeline
