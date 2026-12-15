@@ -8,6 +8,11 @@ import pytest
 from openpyxl import Workbook
 from sqlalchemy import create_engine, text
 
+# Prefect's own test server sends usage statistics to prefect.io unless told not
+# to. It is another process, so the guard below cannot see it. This is the
+# setting's name in the installed Prefect (3.x): server.analytics_enabled.
+os.environ['PREFECT_SERVER_ANALYTICS_ENABLED'] = 'false'
+
 HEADER = ['Invoice', 'StockCode', 'Description', 'Quantity', 'InvoiceDate', 'Price', 'Customer ID', 'Country']
 
 # Rows shaped like the real UCI Online Retail II workbook, one per case the
