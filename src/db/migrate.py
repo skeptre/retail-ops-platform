@@ -46,6 +46,18 @@ def migration_files() -> list:
     return found
 
 
+def run_script(conn, sql: str) -> None:
+    """Run SQL text exactly as written.
+
+    exec_driver_sql treats a % in the text as a parameter marker, so a script
+    with 'LIKE 100%' or a modulo would crash. A plain cursor call, with no
+    parameters at all, leaves every % alone.
+    """
+    cursor = conn.connection.cursor()
+    cursor.execute(sql)
+    cursor.close()
+
+
 def apply_schema(engine) -> list:
     """Bring the database up to date and return the versions applied just now.
 
@@ -56,8 +68,8 @@ def apply_schema(engine) -> list:
     applied_now = []
     with engine.begin() as conn:
         conn.exec_driver_sql('SELECT pg_advisory_xact_lock(%s)', (MIGRATION_LOCK_ID,))
-        conn.exec_driver_sql(SCHEMA_FILE.read_text(encoding='utf-8'))
-        conn.exec_driver_sql(CREATE_TABLE_SQL)
+        run_script(conn, SCHEMA_FILE.read_text(encoding='utf-8'))
+        run_script(conn, CREATE_TABLE_SQL)
         conn.exec_driver_sql(
             "INSERT INTO bronze.schema_migrations (version, name) VALUES (1, 'init') "
             'ON CONFLICT DO NOTHING'
@@ -66,7 +78,7 @@ def apply_schema(engine) -> list:
         for version, name, path in migration_files():
             if version in done:
                 continue
-            conn.exec_driver_sql(path.read_text(encoding='utf-8'))
+            run_script(conn, path.read_text(encoding='utf-8'))
             conn.exec_driver_sql(
                 'INSERT INTO bronze.schema_migrations (version, name) VALUES (%s, %s)',
                 (version, name),

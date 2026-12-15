@@ -84,3 +84,16 @@ def test_a_valid_return_rate_above_the_old_limit_fits(engine):
             VALUES ('1999-01-01', 'TESTRATE', 1, 1000, 100000.00)
         """))
         conn.rollback()
+
+
+def test_a_percent_sign_in_a_migration_is_not_a_placeholder(engine, tmp_path, monkeypatch):
+    from src.db import migrate
+
+    (tmp_path / 'V999__percent.sql').write_text("SELECT 'a%b', 100 % 7;\nSELECT '%s %(x)s';\n")
+    monkeypatch.setattr(migrate, 'MIGRATIONS_DIR', tmp_path)
+    monkeypatch.setattr(migrate, 'migration_files', lambda: [(999, 'percent', tmp_path / 'V999__percent.sql')])
+    try:
+        assert apply_schema(engine) == [999]
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text('DELETE FROM bronze.schema_migrations WHERE version = 999'))
