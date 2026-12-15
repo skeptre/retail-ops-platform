@@ -65,12 +65,12 @@ def test_the_largest_storable_value_loads(engine, changes):
 
 @pytest.mark.parametrize('changes, line_type', [
     ({}, 'sale'),
-    ({'price': '0'}, 'adjustment'),                                # A6: a free line is not a sale
+    ({'price': '0'}, 'adjustment'),                                # a free line is not a sale
     ({'price': '-5'}, 'adjustment'),
     ({'quantity': '-3'}, 'adjustment'),                            # stock written off
     ({'invoice': 'A500001'}, 'adjustment'),
     ({'invoice': 'C500001', 'quantity': '-2'}, 'cancellation'),
-    ({'invoice': 'C500001', 'quantity': '2'}, 'adjustment'),       # A7: C with positive quantity
+    ({'invoice': 'C500001', 'quantity': '2'}, 'adjustment'),       # C with positive quantity
     ({'invoice': 'C500001', 'quantity': '-2', 'price': '0'}, 'adjustment'),
     ({'invoice': 'C500001', 'quantity': '-2', 'price': '-1'}, 'adjustment'),
 ])

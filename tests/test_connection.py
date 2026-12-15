@@ -28,7 +28,7 @@ def count_connections(engine) -> int:
 
 
 def test_a_burst_of_requests_stays_inside_the_pool(engine, api_database):
-    """B3: every request used to open its own pool, 93 connections in a probe."""
+    """Every request used to open its own pool, 93 connections in a probe."""
     client = TestClient(app)
     baseline = count_connections(engine)
     peak = [baseline]

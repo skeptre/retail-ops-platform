@@ -1,4 +1,4 @@
-"""The two sheets share some invoices. They must be identical, or we stop (N)."""
+"""The two sheets share some invoices. They must be identical, or we stop."""
 from datetime import datetime
 
 import pytest

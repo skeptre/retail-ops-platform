@@ -40,7 +40,7 @@ def test_a_short_file_fails_the_check(monkeypatch):
 
 
 def test_a_file_that_stops_early_fails_the_check(monkeypatch):
-    """A3: a cut file with enough rows but no dates in the last week."""
+    """A cut file with enough rows but no dates in the last week."""
     monkeypatch.setattr(online_retail, 'MIN_SOURCE_ROWS', 5)
     with pytest.raises(PipelineError, match='last week'):
         online_retail.check_source(lines_between('2009-12-01 09:00:00', '2010-08-29 09:00:00', 5))
@@ -160,7 +160,7 @@ def test_no_latest_pointer_is_written(archived):
 
 
 def test_a_new_rules_version_parses_the_workbook_again(workbook_path, tmp_path, monkeypatch):
-    """A10: a parser fix must not be hidden by an old cached Parquet file."""
+    """A parser fix must not be hidden by an old cached Parquet file."""
     store = LocalStore(tmp_path / 'landing')
     first = extract(store, source_file=workbook_path, work_dir=tmp_path / 'work1')
     assert store.exists(parquet_key(first.sha256))

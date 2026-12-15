@@ -1,4 +1,4 @@
-"""A reload must not make the API wait (B4).
+"""A reload must not make the API wait.
 
 TRUNCATE holds an ACCESS EXCLUSIVE lock until commit, so every reader of a
 truncated table waited for the whole load. Only tables the API never reads may

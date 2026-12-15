@@ -1,4 +1,4 @@
-"""Every gold check must be able to fail (A8).
+"""Every gold check must be able to fail.
 
 Each case loads the fixture workbook, changes ONE gold value inside a
 transaction, and expects the quality gate to name the check that caught it.

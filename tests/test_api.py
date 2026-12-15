@@ -199,7 +199,7 @@ def test_health_is_degraded_after_a_failed_run(client, engine):
 
 
 def test_health_stays_up_while_a_run_is_in_progress(client, engine):
-    """B1: a running row has no finished_at, which used to make /health crash."""
+    """A running row has no finished_at, which used to make /health crash."""
     add_run(engine, 'good', 'success', 5)
     add_run(engine, 'now', 'running', 0, finished=False)
     with run_lock(engine):

@@ -1,4 +1,4 @@
-"""What the job log shows when the database cannot be reached (H).
+"""What the job log shows when the database cannot be reached.
 
 Prefect prints the exception of a failed flow. A raw database error names the
 host, port, database and user, and sometimes the SQL. Everything printed by a
