@@ -143,6 +143,30 @@ def test_a_loaded_copy_missing_from_the_archive_says_so(tmp_path, monkeypatch):
                 work_dir=tmp_path / 'w', loaded_sha='ab' * 32, refresh=True)
 
 
+def test_a_missing_archive_is_replaced_by_a_download_of_the_same_file(workbook_path, tmp_path, monkeypatch):
+    store = LocalStore(tmp_path / 'landing')
+    _serve(monkeypatch, workbook_path.read_bytes())
+
+    result = extract(store, 'https://example.test/data.xlsx', work_dir=tmp_path / 'w',
+                     loaded_sha=online_retail.sha256_of(workbook_path))
+
+    assert (result.origin, len(result.lines)) == ('download', 14)
+    assert store.exists(raw_key(result.sha256))   # the archive is whole again
+
+
+@pytest.mark.parametrize('served', [short_workbook, lambda tmp_path: b'<html>down</html>'])
+def test_a_missing_archive_and_a_download_of_another_file_stops_with_the_archive_message(
+        served, workbook_path, tmp_path, monkeypatch):
+    store = LocalStore(tmp_path / 'landing')
+    monkeypatch.setattr(online_retail, 'MIN_SOURCE_ROWS', 14)
+    _serve(monkeypatch, served(tmp_path))
+
+    with pytest.raises(PipelineError, match='No archived copy of the loaded source'):
+        extract(store, 'https://example.test/data.xlsx', work_dir=tmp_path / 'w',
+                loaded_sha=online_retail.sha256_of(workbook_path))
+    assert not (tmp_path / 'landing' / 'raw').exists()
+
+
 def test_a_normal_run_reads_the_archive_and_does_not_download(archived, tmp_path, monkeypatch):
     store, first = archived
 

@@ -60,7 +60,8 @@ def extract(
 
     source_file  use this workbook (checked like a download)
     refresh      download a fresh copy; if that fails, use the loaded copy
-    otherwise    with a loaded_sha, read its archived copy and do not download
+    otherwise    with a loaded_sha, read its archived copy; if the archive has
+                 lost it, download once and go on if the file is the same
     """
     work_dir = Path(work_dir or tempfile.mkdtemp(prefix='retail-ops-'))
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -68,7 +69,7 @@ def extract(
     if source_file:
         return _from_workbook(store, Path(source_file), 'file', work_dir)
     if loaded_sha and not refresh:
-        return _from_archive(store, loaded_sha, work_dir)
+        return _from_archive(store, loaded_sha, work_dir, source_url)
 
     try:
         workbook = online_retail.download_workbook(source_url, work_dir)
@@ -105,18 +106,38 @@ def _from_workbook(store, workbook: Path, origin: str, work_dir: Path) -> Extrac
     return Extract(lines=lines, sha256=sha256, origin=origin)
 
 
-def _from_archive(store, sha256: str, work_dir: Path) -> Extract:
-    """The copy that is already loaded: its Parquet file, else its workbook."""
+def _from_archive(store, sha256: str, work_dir: Path, source_url: Optional[str] = None) -> Extract:
+    """The copy that is already loaded: its Parquet file, else its workbook.
+
+    With a source_url, a copy that is gone from the archive is downloaded once
+    more, and used if its hash is the loaded one.
+    """
     lines = _read_parquet(store, sha256, work_dir)
     if lines is not None:
         online_retail.check_source(lines)
         logger.info(f'Extracted {len(lines):,} invoice lines from the archive')
         return Extract(lines=lines, sha256=sha256, origin='archive')
 
-    if not store.exists(raw_key(sha256)):
+    if store.exists(raw_key(sha256)):
+        workbook = store.download(raw_key(sha256), work_dir / online_retail.WORKBOOK_NAME)
+        return _from_workbook(store, workbook, 'archive', work_dir)
+
+    workbook = _download_if_same(source_url, sha256, work_dir)
+    if workbook is None:
         raise PipelineError(f'No archived copy of the loaded source ({sha256[:12]}) to use')
-    workbook = store.download(raw_key(sha256), work_dir / online_retail.WORKBOOK_NAME)
-    return _from_workbook(store, workbook, 'archive', work_dir)
+    return _from_workbook(store, workbook, 'download', work_dir)
+
+
+def _download_if_same(source_url: Optional[str], sha256: str, work_dir: Path) -> Optional[Path]:
+    """Download the file again and return it only if it is the one with this hash."""
+    if not source_url:
+        return None
+    try:
+        workbook = online_retail.download_workbook(source_url, work_dir)
+    except Exception as exc:
+        logger.warning(f'The archived copy is missing and the download failed ({safe_error(exc)})')
+        return None
+    return workbook if online_retail.sha256_of(workbook) == sha256 else None
 
 
 def _read_parquet(store, sha256: str, work_dir: Path) -> Optional[pd.DataFrame]:
