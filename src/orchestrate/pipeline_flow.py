@@ -58,6 +58,7 @@ load_dotenv()
 # WARNING. Raising the pipeline's loggers to INFO makes the row counts and
 # each quality check show up in the run output.
 logging.getLogger('src').setLevel(logging.INFO)
+logger = logging.getLogger(__name__)
 
 FLOW_NAME = 'retail-ops-pipeline'
 
@@ -195,6 +196,7 @@ def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Op
     for position, week in enumerate(due):
         if lock:
             lock.check()
+        week_started = time.monotonic()
         with engine.begin() as conn:
             # The list was made before the lock check and the wait for the
             # transaction, so look again: a loaded week must never load twice.
@@ -209,6 +211,7 @@ def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Op
                 _record_progress(conn, run_id)
             if lock:
                 lock.check()
+        logger.info(f'Week {week}: committed in {time.monotonic() - week_started:.2f}s')
 
     if run_id and not due:
         with engine.begin() as conn:
