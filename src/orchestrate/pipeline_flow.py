@@ -49,7 +49,6 @@ load_dotenv()
 # WARNING. Raising the pipeline's loggers to INFO makes the row counts and
 # each quality check show up in the run output.
 logging.getLogger('src').setLevel(logging.INFO)
-logger = logging.getLogger('src.orchestrate.pipeline_flow')   # not __name__: the command line runs this file as __main__
 
 FLOW_NAME = 'retail-ops-pipeline'
 
