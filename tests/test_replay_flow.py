@@ -2,7 +2,6 @@
 
 The file is the five-week file of test_replay_run (1 to 29 March 2010).
 """
-import threading
 from datetime import date
 
 import pytest
@@ -208,71 +207,33 @@ def test_a_lost_lock_stops_the_run_before_the_next_week(setup, workbook, monkeyp
     assert loaded(setup) == [W1, W2]
 
 
-# ---- older data is upgraded without the API ever seeing less ---------------
+# ---- data from an older version is never changed without being asked -------
 
 def make_older_database(engine, workbook):
-    """What the code before weekly replay leaves behind: all rows, no weeks, no names, no business_week."""
+    """What the code before weekly replay leaves behind: all rows, no loaded weeks."""
     run(workbook, all_weeks=True, full_reload=True)
     with engine.begin() as conn:
-        conn.execute(text('ALTER TABLE bronze.raw_order_lines DROP CONSTRAINT business_week_set'))
-        conn.execute(text('UPDATE bronze.raw_order_lines SET business_week = NULL'))
-        conn.execute(text('ALTER TABLE bronze.raw_order_lines '
-                          'ADD CONSTRAINT business_week_set CHECK (business_week IS NOT NULL) NOT VALID'))
-        conn.execute(text('UPDATE silver.order_lines SET description = NULL'))
-        conn.execute(text('DELETE FROM silver.product_names'))
         conn.execute(text('DELETE FROM bronze.loaded_weeks'))
-        conn.execute(text('UPDATE bronze.pipeline_runs SET mode = NULL, business_date = NULL, '
-                          'covered_from = NULL, covered_to = NULL, note = NULL'))
 
 
-class Reader:
-    """Counts the gold rows every few milliseconds, like an API that is being used."""
-
-    def __init__(self, engine):
-        self.engine, self.seen, self.stop = engine, [], threading.Event()
-        self.thread = threading.Thread(target=self.poll)
-
-    def poll(self):
-        while not self.stop.is_set():
-            self.seen.append(scalar(self.engine, 'SELECT (SELECT COUNT(*) FROM gold.daily_market_sales) '
-                                                 '+ (SELECT COUNT(*) FROM gold.product_returns)'))
-
-    def __enter__(self):
-        self.thread.start()
-        return self
-
-    def __exit__(self, *exc):
-        self.stop.set()
-        self.thread.join()
-
-
-def test_older_data_is_replaced_without_gold_ever_being_empty_or_smaller(setup, workbook):
-    make_older_database(setup, workbook)
-    gold_before = scalar(setup, 'SELECT (SELECT COUNT(*) FROM gold.daily_market_sales) '
-                                '+ (SELECT COUNT(*) FROM gold.product_returns)')
-
-    with Reader(setup) as reader:
-        run(None, all_weeks=True)
-
-    assert reader.seen and min(reader.seen) >= gold_before > 0
-    assert last_run(setup)[:2] == ('success', 'reload')
-    assert len(loaded(setup)) == 5
-    assert scalar(setup, 'SELECT COUNT(*) FROM bronze.raw_order_lines WHERE business_week IS NULL') == 0
-    assert scalar(setup, 'SELECT COUNT(*) FROM silver.product_names') > 0
-
-
-def test_older_data_survives_a_failed_first_load(setup, workbook, monkeypatch):
+def test_a_database_filled_by_an_older_version_stops_the_run_and_changes_nothing(setup, workbook):
     make_older_database(setup, workbook)
     before = counts(setup)
-    monkeypatch.setenv('MAX_QUARANTINE_PCT', '-1')   # every week fails the gate
 
-    with Reader(setup) as reader:
-        with pytest.raises(QualityGateError):
-            run(None, all_weeks=True)
+    with pytest.raises(PipelineError, match='older version.*--full-reload'):
+        run(None, all_weeks=True)
 
-    assert min(reader.seen) >= scalar(setup, 'SELECT COUNT(*) FROM gold.product_returns') > 0
     assert counts(setup) == before
     assert last_run(setup).status == 'failed'
+
+
+def test_a_full_reload_is_the_way_out_of_older_data(setup, workbook):
+    make_older_database(setup, workbook)
+
+    run(workbook, all_weeks=True, full_reload=True)
+
+    assert len(loaded(setup)) == 5
+    assert last_run(setup)[:2] == ('success', 'reload')
 
 
 # ---- the command line ------------------------------------------------------

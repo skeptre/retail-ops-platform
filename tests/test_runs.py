@@ -122,15 +122,17 @@ def scalar(engine, sql):
 
 # ---- what a run records ---------------------------------------------------
 
-def test_loaded_source_is_the_last_successful_run(engine, empty_pipeline):
+def test_an_empty_database_has_no_loaded_source(engine, empty_pipeline):
+    assert loaded_source(engine) is None
+
+
+def test_the_loaded_source_is_the_file_and_rules_of_the_newest_loaded_week(engine, empty_pipeline):
     with engine.begin() as conn:
         conn.execute(text("""
-            INSERT INTO bronze.pipeline_runs (flow_name, status, started_at, source_sha256)
-            VALUES ('rt-a', 'success', NOW() + INTERVAL '10 hours', 'aaa111'),
-                   ('rt-b', 'failed',  NOW() + INTERVAL '11 hours', 'bbb222'),
-                   ('rt-c', 'running', NOW() + INTERVAL '12 hours', NULL)
+            INSERT INTO bronze.loaded_weeks (week_start, source_sha256, rules_version, source_rows)
+            VALUES ('2010-03-01', 'aaa111', 1, 0), ('2010-03-08', 'bbb222', 2, 0)
         """))
-    assert loaded_source(engine) == ('aaa111', None)
+    assert loaded_source(engine) == ('bbb222', 2)
 
 
 def run_flow(engine, workbook_path, tmp_path, monkeypatch):

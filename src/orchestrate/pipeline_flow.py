@@ -35,7 +35,7 @@ from sqlalchemy import text
 
 from src.db.connection import get_engine
 from src.db.migrate import apply_schema
-from src.db.runs import loaded_source, mark_dead_runs, run_lock
+from src.db.runs import holds_rows, loaded_source, mark_dead_runs, run_lock
 from src.errors import PipelineError, hide_database_errors, is_connection_error, safe_error
 from src.ingest import load_order_lines
 from src.ingest.extract import Extract, extract
@@ -234,9 +234,8 @@ def reload(engine, extracted: Extract, business_date: Optional[date], run_id: Op
            lock=None) -> dict:
     """Replace bronze, silver and gold with every due week, in ONE transaction.
 
-    Used for a full reload and for the first load over data that older code
-    left behind: the API sees the old rows until the commit and the new ones
-    after it, never less. If anything fails the old data stays untouched.
+    The API sees the old rows until the commit and the new ones after it,
+    never less. If anything fails the old data stays untouched.
     """
     started = time.monotonic()
     if lock:
@@ -318,14 +317,16 @@ def record_run_plan(engine, run_id: str, extracted: Extract, mode: str, business
                'mode': mode, 'business_date': business_date, 'run_id': run_id})
 
 
-def choose_mode(loaded: Optional[tuple], full_reload: bool) -> str:
-    """'reload' for a full reload, and for data that older code loaded (no rules version).
+def check_older_data(engine, loaded: Optional[tuple], full_reload: bool) -> None:
+    """Stop before anything changes if the rows were loaded by an older version.
 
-    That data has no loaded weeks, so it is replaced in one transaction: the
-    API keeps serving the old rows until the new ones are ready.
+    That version recorded no loaded weeks, so there is no way to tell which
+    weeks the rows hold. A full reload replaces them all in one transaction.
     """
-    older_data = loaded is not None and loaded[1] is None
-    return 'reload' if full_reload or older_data else 'replay'
+    if loaded is None and not full_reload and holds_rows(engine):
+        raise PipelineError(
+            'This database was filled by an older version of the pipeline. Run once with --full-reload'
+        )
 
 
 def check_rules(loaded: Optional[tuple], mode: str) -> None:
@@ -379,7 +380,8 @@ def run_pipeline(
 
             try:
                 loaded = loaded_source(engine)
-                mode = choose_mode(loaded, full_reload)
+                check_older_data(engine, loaded, full_reload)
+                mode = 'reload' if full_reload else 'replay'
                 check_rules(loaded, mode)
                 # A normal run reads the archived copy of the loaded file and
                 # downloads nothing. Only a full reload looks for a new file.
