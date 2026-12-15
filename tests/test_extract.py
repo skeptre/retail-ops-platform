@@ -1,11 +1,12 @@
-import json
-
 import pytest
 
 from src.ingest import extract as extract_module
-from src.ingest.extract import LATEST_KEY, extract, parquet_key, raw_key
+from src.ingest.extract import extract, parquet_key, raw_key
 from src.storage import get_store
 from src.storage.local import LocalStore
+
+
+pytestmark = pytest.mark.usefixtures('small_data_gate')
 
 
 def test_extract_archives_raw_and_parsed_copies(workbook_path, tmp_path):
@@ -16,7 +17,6 @@ def test_extract_archives_raw_and_parsed_copies(workbook_path, tmp_path):
     assert result.origin == 'file'
     assert store.exists(raw_key(result.sha256))
     assert store.exists(parquet_key(result.sha256))
-    assert json.loads(store.read_text(LATEST_KEY))['sha256'] == result.sha256
 
 
 def test_second_extract_reuses_the_parsed_copy(workbook_path, tmp_path, monkeypatch):
@@ -41,7 +41,7 @@ def test_falls_back_to_the_archive_when_the_download_fails(workbook_path, tmp_pa
         raise ConnectionError('source site is down')
 
     monkeypatch.setattr(extract_module.online_retail, 'download_workbook', broken_download)
-    second = extract(store, work_dir=tmp_path / 'work2')
+    second = extract(store, work_dir=tmp_path / 'work2', loaded_sha=first.sha256, refresh=True)
 
     assert second.origin == 'archive'
     assert second.sha256 == first.sha256

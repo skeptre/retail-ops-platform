@@ -98,12 +98,14 @@ CREATE TABLE IF NOT EXISTS silver.products (
 CREATE TABLE IF NOT EXISTS gold.daily_market_sales (
     report_date     DATE NOT NULL,
     country         TEXT NOT NULL,
-    gross_revenue   NUMERIC(14,2),
-    returns_value   NUMERIC(14,2),
-    net_revenue     NUMERIC(14,2),
-    order_count     INT,
-    units_sold      INT,
-    avg_order_value NUMERIC(12,2),
+    -- Sums of many lines have no fixed upper size, so these columns have no
+    -- precision limit (see V002).
+    gross_revenue   NUMERIC,
+    returns_value   NUMERIC,
+    net_revenue     NUMERIC,
+    order_count     BIGINT,
+    units_sold      BIGINT,
+    avg_order_value NUMERIC,
     _refreshed_at   TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (report_date, country)
 );
@@ -112,10 +114,10 @@ CREATE TABLE IF NOT EXISTS gold.product_returns (
     report_month   DATE NOT NULL,
     stock_code     TEXT NOT NULL,
     description    TEXT,
-    units_sold     INT,
-    units_returned INT,
-    returns_value  NUMERIC(14,2),
-    return_rate    NUMERIC(7,2),                 -- units_returned / units_sold * 100, NULL when nothing sold
+    units_sold     BIGINT,
+    units_returned BIGINT,
+    returns_value  NUMERIC,
+    return_rate    NUMERIC,                      -- units_returned / units_sold * 100, NULL when nothing sold
     _refreshed_at  TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (report_month, stock_code)
 );

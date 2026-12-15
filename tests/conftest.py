@@ -1,9 +1,17 @@
+import ipaddress
 import os
-from datetime import datetime
+import socket
+from datetime import date, datetime
 
+import httpx
 import pytest
 from openpyxl import Workbook
 from sqlalchemy import create_engine, text
+
+# Prefect's own test server sends usage statistics to prefect.io unless told not
+# to. It is another process, so the guard below cannot see it. This is the
+# setting's name in the installed Prefect (3.x): server.analytics_enabled.
+os.environ['PREFECT_SERVER_ANALYTICS_ENABLED'] = 'false'
 
 HEADER = ['Invoice', 'StockCode', 'Description', 'Quantity', 'InvoiceDate', 'Price', 'Customer ID', 'Country']
 
@@ -41,6 +49,60 @@ SHEET_2010 = [
     # discount: a cancellation that is not a product
     ['C536379', 'D', 'Discount', -1, datetime(2010, 12, 1, 9, 41), 27.5, 14527, 'United Kingdom'],
 ]
+
+
+def _is_this_machine(host) -> bool:
+    """True for 127.0.0.1, ::1 and localhost."""
+    if host == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@pytest.fixture(autouse=True, scope='session')
+def no_internet():
+    """Stop every test from reaching another machine.
+
+    A test that downloads from the real server passes or fails with the state
+    of that server, and a run that really downloaded would be slow and rude.
+    Test servers on 127.0.0.1 and the database are not affected.
+
+    Two places are guarded. httpx is checked by the address in the request,
+    because behind a proxy the socket only ever connects to the proxy. Sockets
+    are checked for everything else. Each attempt is written to the list this
+    fixture returns.
+    """
+    attempts = []
+    real_connect = socket.socket.connect
+    real_send = httpx.HTTPTransport.handle_request
+
+    def connect(self, address):
+        if isinstance(address, tuple) and not _is_this_machine(address[0]):
+            attempts.append(address)
+            raise OSError('Network access is blocked in the tests')
+        return real_connect(self, address)
+
+    def send(self, request):
+        if not _is_this_machine(request.url.host):
+            attempts.append((request.url.host, request.url.port))
+            raise httpx.ConnectError('Network access is blocked in the tests')
+        return real_send(self, request)
+
+    socket.socket.connect = connect
+    httpx.HTTPTransport.handle_request = send
+    yield attempts
+    socket.socket.connect = real_connect
+    httpx.HTTPTransport.handle_request = real_send
+
+
+@pytest.fixture(autouse=True)
+def fail_if_a_test_tried_the_network(no_internet):
+    """The code under test may catch the error and carry on, so check the list as well."""
+    no_internet.clear()
+    yield
+    assert not no_internet, f'The test tried to reach {no_internet[0]}'
 
 
 @pytest.fixture
@@ -85,7 +147,61 @@ def engine():
 
 
 @pytest.fixture
+def other_engine(engine):
+    """A second, empty database on the same server (advisory locks are per database)."""
+    from sqlalchemy.engine import make_url
+
+    url = make_url(os.environ['TEST_DATABASE_URL'])
+    name = f'{url.database}_other'
+    admin = create_engine(url.set(database='postgres'), isolation_level='AUTOCOMMIT')
+    try:
+        with admin.connect() as conn:
+            exists = conn.execute(text('SELECT 1 FROM pg_database WHERE datname = :n'), {'n': name}).scalar()
+            if not exists:
+                conn.execute(text(f'CREATE DATABASE {name}'))
+    except Exception as exc:
+        pytest.skip(f'cannot create a second database: {type(exc).__name__}')
+    other = create_engine(url.set(database=name))
+    yield other
+    other.dispose()
+    admin.dispose()
+
+
+@pytest.fixture
 def small_data_gate(monkeypatch):
-    """The fixture workbook has 14 lines, far below the production floor."""
-    monkeypatch.setenv('MIN_EXPECTED_ROWS', '1')
+    """The fixture workbook has 14 lines, far below the production floor.
+
+    It also covers 1 Dec 2009 to 1 Dec 2010, not the real file's two years, so
+    the source check is told to expect exactly that range.
+    """
+    from src.source import online_retail
+
     monkeypatch.setenv('MAX_QUARANTINE_PCT', '50')
+    monkeypatch.setattr(online_retail, 'MIN_SOURCE_ROWS', 1)
+    monkeypatch.setattr(online_retail, 'FIRST_WEEK', date(2009, 11, 30))
+    monkeypatch.setattr(online_retail, 'LAST_WEEK', date(2010, 11, 29))
+
+
+@pytest.fixture
+def empty_pipeline(engine):
+    """Every pipeline table empty, so a test starts from a database that has never loaded."""
+    with engine.begin() as conn:
+        conn.execute(text('DELETE FROM gold.daily_market_sales'))
+        conn.execute(text('DELETE FROM gold.product_returns'))
+        conn.execute(text('DELETE FROM silver.product_names'))
+        conn.execute(text('DELETE FROM silver.markets'))
+        conn.execute(text('DELETE FROM silver.products'))
+        conn.execute(text('DELETE FROM bronze.loaded_weeks'))
+        conn.execute(text('DELETE FROM bronze.pipeline_runs'))
+        conn.execute(text('TRUNCATE silver.order_lines, bronze.raw_order_lines RESTART IDENTITY'))
+    return engine
+
+
+@pytest.fixture
+def five_weeks(empty_pipeline, small_data_gate, monkeypatch):
+    """Treat 1 to 5 weeks of March 2010 as the whole file, on top of an empty database."""
+    from src.source import online_retail
+    from tests.lines import W1, W5
+
+    monkeypatch.setattr(online_retail, 'FIRST_WEEK', W1)
+    monkeypatch.setattr(online_retail, 'LAST_WEEK', W5)

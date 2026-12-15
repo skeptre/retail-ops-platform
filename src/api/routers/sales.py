@@ -1,10 +1,10 @@
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import text
 
-from src.db.connection import get_engine
+from src.db.connection import API_TIMEOUT_S, get_engine
 
 router = APIRouter()
 
@@ -13,11 +13,15 @@ PERIOD_DAYS = {'7d': 7, '30d': 30, '90d': 90}
 
 @router.get('/daily')
 def daily_sales(
-    country: Optional[str] = None,
+    # A NUL character cannot be stored in or sent to PostgreSQL text, so it is refused here.
+    country: Optional[str] = Query(None, max_length=100, pattern=r'^[^\x00]*$'),
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     limit: int = Query(100, ge=1, le=1000),
 ):
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(status_code=422, detail='start_date must not be after end_date')
+
     sql = 'SELECT * FROM gold.daily_market_sales WHERE 1=1'
     params = {'limit': limit}
     if country:
@@ -31,20 +35,20 @@ def daily_sales(
         params['end_date'] = end_date
     sql += ' ORDER BY report_date DESC, net_revenue DESC LIMIT :limit'
 
-    engine = get_engine()
+    engine = get_engine(API_TIMEOUT_S)
     with engine.connect() as conn:
         rows = conn.execute(text(sql), params).fetchall()
     return [dict(row._mapping) for row in rows]
 
 
 @router.get('/summary')
-def sales_summary(period: str = '7d'):
+def sales_summary(period: Literal['7d', '30d', '90d'] = '7d'):
     """Totals for the last N days of data.
 
     The dataset ends in December 2011, so the window is counted back from the
     latest date that has sales, not from today.
     """
-    days = PERIOD_DAYS.get(period, 7)
+    days = PERIOD_DAYS[period]
     sql = """
         WITH bounds AS (
             SELECT MAX(report_date) AS last_date FROM gold.daily_market_sales
@@ -67,7 +71,7 @@ def sales_summary(period: str = '7d'):
             )                                                    AS top_market
         FROM window_rows
     """
-    engine = get_engine()
+    engine = get_engine(API_TIMEOUT_S)
     with engine.connect() as conn:
         row = conn.execute(text(sql), {'days': days}).fetchone()
     return dict(row._mapping) if row is not None else {}

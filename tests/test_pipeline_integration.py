@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import text
 
 from src.ingest.extract import extract
-from src.orchestrate.pipeline_flow import reload
+from src.orchestrate.loading import reload
 from src.storage.local import LocalStore
 
 TABLES = [
@@ -33,7 +33,7 @@ def scalar(engine, sql: str):
 
 
 @pytest.fixture
-def extracted(workbook_path, tmp_path):
+def extracted(workbook_path, tmp_path, small_data_gate):
     result = extract(LocalStore(tmp_path / 'landing'), source_file=workbook_path, work_dir=tmp_path / 'work')
     # Excel hands back customer ids as floats in the real file
     result.lines.loc[result.lines['invoice'] == '489437', 'customer_id'] = '13085.0'
@@ -42,7 +42,7 @@ def extracted(workbook_path, tmp_path):
 
 @pytest.fixture
 def loaded(engine, extracted, small_data_gate):
-    stats = reload(engine, extracted)
+    stats = reload(engine, extracted, None)
     return stats
 
 
@@ -64,7 +64,7 @@ def test_running_twice_changes_nothing(engine, extracted, loaded):
     before = counts(engine)
     revenue_before = scalar(engine, 'SELECT SUM(net_revenue) FROM gold.daily_market_sales')
 
-    reload(engine, extracted)
+    reload(engine, extracted, None)
 
     assert counts(engine) == before
     assert scalar(engine, 'SELECT SUM(net_revenue) FROM gold.daily_market_sales') == revenue_before
@@ -152,15 +152,16 @@ def test_product_returns_numbers(engine, loaded):
 def test_failed_quality_gate_keeps_the_previous_load(engine, extracted, loaded, monkeypatch):
     before = counts(engine)
 
-    monkeypatch.setenv('MIN_EXPECTED_ROWS', '1000000')
-    with pytest.raises(ValueError, match='bronze_row_count_at_least_expected'):
-        reload(engine, extracted.__class__(lines=extracted.lines.head(3), sha256='x', origin='file'))
+    # the fixture has one bad line, so a limit of 0% quarantined fails the gate
+    monkeypatch.setenv('MAX_QUARANTINE_PCT', '0')
+    with pytest.raises(ValueError, match='quarantine_rate_within_limit'):
+        reload(engine, extracted.__class__(lines=extracted.lines, sha256='x', origin='file'), None)
 
-    # the half-size load was rolled back, the good one is still there
+    # the failed load was rolled back, the good one is still there
     assert counts(engine) == before
 
 
-def test_flow_records_the_run(engine, workbook_path, tmp_path, small_data_gate, monkeypatch):
+def test_flow_records_the_run(engine, empty_pipeline, workbook_path, tmp_path, small_data_gate, monkeypatch):
     from prefect.testing.utilities import prefect_test_harness
 
     from src.orchestrate.pipeline_flow import run_pipeline
@@ -179,3 +180,4 @@ def test_flow_records_the_run(engine, workbook_path, tmp_path, small_data_gate, 
             FROM bronze.pipeline_runs ORDER BY started_at DESC LIMIT 1
         """)).fetchone()
     assert tuple(run) == ('success', 14, 13, 1, 'file')
+

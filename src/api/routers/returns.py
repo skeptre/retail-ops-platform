@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Query
 from sqlalchemy import text
 
-from src.db.connection import get_engine
+from src.db.connection import API_TIMEOUT_S, get_engine
 
 router = APIRouter()
 
@@ -33,7 +33,7 @@ def top_returned_products(
         ORDER BY return_rate DESC NULLS LAST, units_returned DESC
         LIMIT :limit
     """
-    engine = get_engine()
+    engine = get_engine(API_TIMEOUT_S)
     with engine.connect() as conn:
         rows = conn.execute(
             text(sql), {'month': month, 'min_units_sold': min_units_sold, 'limit': limit}
@@ -53,7 +53,7 @@ def monthly_returns():
         GROUP BY report_month
         ORDER BY report_month DESC
     """
-    engine = get_engine()
+    engine = get_engine(API_TIMEOUT_S)
     with engine.connect() as conn:
         rows = conn.execute(text(sql)).fetchall()
     return [dict(row._mapping) for row in rows]

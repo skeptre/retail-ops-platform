@@ -1,4 +1,8 @@
-"""Silver dimensions built from the order lines: markets and products."""
+"""Silver dimensions built from the order lines: markets and products.
+
+Both are small, so every load rebuilds them in full from silver. DELETE (not
+TRUNCATE) lets a reader keep seeing the old rows until the commit.
+"""
 import logging
 
 from sqlalchemy import text
@@ -22,14 +26,8 @@ GROUP BY country;
 # ignored unless the code never had one.
 PRODUCTS_SQL = """
 WITH described AS (
-    SELECT
-        o.stock_code,
-        NULLIF(btrim(b.description), '') AS description,
-        o.line_type,
-        o.invoice_date,
-        o.is_product
-    FROM silver.order_lines o
-    JOIN bronze.raw_order_lines b ON b._id = o._bronze_id
+    SELECT stock_code, description, line_type, invoice_date, is_product
+    FROM silver.order_lines
 ),
 ranked AS (
     SELECT
@@ -63,6 +61,8 @@ GROUP BY d.stock_code, r.description;
 
 def run(conn) -> tuple[int, int]:
     """Returns (markets, products)."""
+    conn.execute(text('DELETE FROM silver.markets'))
+    conn.execute(text('DELETE FROM silver.products'))
     markets = conn.execute(text(MARKETS_SQL)).rowcount
     products = conn.execute(text(PRODUCTS_SQL)).rowcount
     logger.info(f'Silver dimensions: {markets} markets, {products:,} products')
