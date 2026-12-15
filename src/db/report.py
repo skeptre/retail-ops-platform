@@ -9,12 +9,14 @@ Without --since only a run from the last hour counts. The workflow can pass
 the time it started the pipeline, so an earlier run is never shown as this one.
 """
 import argparse
+import sys
 from datetime import datetime, timezone
 
 from sqlalchemy import text
 
 from src.db.connection import get_engine
 from src.db.runs import RUN_STATUS_SQL
+from src.errors import PipelineError, hide_database_errors
 
 # Only a run from the last hour can be the one that just ended. If the
 # pipeline stopped before it could record a run (for example while preparing
@@ -101,9 +103,18 @@ def _iso_time(text_value: str) -> datetime:
 
 
 def main():
+    """Print the report. A database that cannot be reached ends the command with one safe line.
+
+    The raw error names the host, port, user and database, and this output
+    goes to a public job log.
+    """
     args = parse_args()
-    with get_engine().connect() as conn:
-        print(build_report(conn, args.since))
+    try:
+        with hide_database_errors():
+            with get_engine().connect() as conn:
+                print(build_report(conn, args.since))
+    except PipelineError as exc:
+        sys.exit(f'Error: {exc}')
 
 
 if __name__ == '__main__':

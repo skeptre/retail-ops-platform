@@ -46,6 +46,25 @@ def test_the_job_log_does_not_show_where_the_database_is(label, url, workbook_pa
     assert 'Database error' in output
 
 
+@pytest.mark.parametrize('url', [
+    'postgresql://secretuser:secretpw@unreachable-host-zq.invalid:54329/secretdb',
+    'postgresql://secretuser:secretpw@127.0.0.1:54329/secretdb',
+])
+def test_the_report_command_does_not_show_where_the_database_is(url):
+    """The report runs in the workflow after the pipeline, so its log is public too."""
+    parts = make_url(url)
+    env = {**os.environ, 'DATABASE_URL': url}
+    result = subprocess.run([sys.executable, '-m', 'src.db.report'], cwd=REPO, env=env,
+                            capture_output=True, text=True, timeout=120)
+    output = result.stdout + result.stderr
+
+    assert result.returncode != 0
+    for secret in (parts.host, str(parts.port), parts.database, parts.username, 'secretpw', 'SELECT', 'pg_'):
+        assert secret not in output, f'the report shows {secret!r}'
+    assert 'Database error' in output
+    assert 'Traceback' not in output
+
+
 def test_a_database_error_keeps_only_its_type_and_sqlstate():
     class Orig(Exception):
         pgcode = '57P03'
