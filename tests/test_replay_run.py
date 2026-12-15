@@ -9,6 +9,8 @@ from datetime import date
 import pytest
 from sqlalchemy import text
 
+from src.errors import PipelineError
+from src.orchestrate import pipeline_flow
 from src.orchestrate.pipeline_flow import replay
 from src.source import online_retail
 from src.validate.quality_checks import QualityGateError
@@ -91,3 +93,26 @@ def test_a_week_loaded_meanwhile_is_skipped_inside_the_transaction(engine, monke
     replay(engine, the_file(), date(2010, 3, 15))
     assert loaded(engine) == [W1, W2]
     assert silver_rows(engine) == 0   # week one was not loaded again, week two is empty
+
+
+def test_the_success_row_commits_with_the_last_week_or_not_at_all(engine, monkeypatch):
+    """If anything fails after the success row is written, the last week must go with it."""
+    with engine.begin() as conn:
+        run_id = str(conn.execute(text("INSERT INTO bronze.pipeline_runs (flow_name, status) "
+                                       "VALUES ('rt-replay', 'running') RETURNING run_id")).scalar())
+    real = pipeline_flow._record_success
+
+    def write_then_fail(*args, **kwargs):
+        real(*args, **kwargs)
+        raise PipelineError('failed after the success row was written')
+
+    monkeypatch.setattr(pipeline_flow, '_record_success', write_then_fail)
+    try:
+        with pytest.raises(PipelineError, match='after the success row'):
+            replay(engine, the_file(), date(2010, 3, 15), run_id=run_id)
+
+        assert loaded(engine) == [W1]   # week two was the last week and went back with its success row
+        assert scalar(engine, f"SELECT status FROM bronze.pipeline_runs WHERE run_id = '{run_id}'") == 'running'
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM bronze.pipeline_runs WHERE flow_name = 'rt-replay'"))
