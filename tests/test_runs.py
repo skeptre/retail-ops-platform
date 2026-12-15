@@ -111,7 +111,7 @@ def test_a_lost_lock_stops_the_load_before_it_commits(engine, small_data_gate):
             raise PipelineError('The run lock was lost')
 
     with pytest.raises(PipelineError, match='lost'):
-        reload(engine, Extract(lines=lines, sha256='x', origin='file'), lock=LostLock())
+        reload(engine, Extract(lines=lines, sha256='x', origin='file'), None, lock=LostLock())
     assert scalar(engine, 'SELECT COUNT(*) FROM bronze.raw_order_lines') == before
 
 
@@ -264,7 +264,7 @@ def test_a_load_does_not_start_without_the_lock(engine, small_data_gate, monkeyp
             raise PipelineError('The run lock was lost')
 
     with pytest.raises(PipelineError, match='lost'):
-        reload(engine, tiny_extract(), lock=LostLock())
+        reload(engine, tiny_extract(), None, lock=LostLock())
     assert started == []
 
 
@@ -277,7 +277,7 @@ def insert_running_row(engine) -> str:
 
 def test_the_success_row_is_written_inside_the_load_transaction(engine, small_data_gate):
     run_id = insert_running_row(engine)
-    stats = reload(engine, tiny_extract(), run_id=run_id)
+    stats = reload(engine, tiny_extract(), None, run_id=run_id)
     with engine.connect() as conn:
         row = conn.execute(text("""
             SELECT status, finished_at IS NOT NULL, source_rows, records_loaded, records_quarantined,
@@ -291,7 +291,7 @@ def test_a_rolled_back_load_leaves_the_run_unfinished(engine, small_data_gate, m
     run_id = insert_running_row(engine)
     monkeypatch.setenv('MAX_QUARANTINE_PCT', '0')
     with pytest.raises(PipelineError):
-        reload(engine, tiny_extract(bad_line=True), run_id=run_id)
+        reload(engine, tiny_extract(bad_line=True), None, run_id=run_id)
     with engine.connect() as conn:
         status = conn.execute(text('SELECT status FROM bronze.pipeline_runs WHERE run_id = :r'), {'r': run_id}).scalar()
     assert status == 'running'  # the flow records the failure; the load wrote nothing

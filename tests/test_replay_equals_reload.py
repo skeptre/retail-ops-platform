@@ -100,15 +100,20 @@ def test_replaying_all_weeks_gives_the_same_rows_as_one_full_reload(engine, how,
     replay_in_steps(engine, extracted, week_ends)
     replayed = snapshot(engine)
 
-    reload(engine, extracted)
+    reload(engine, extracted, None)
     reloaded = snapshot(engine)
 
     for table in TABLES:
         assert replayed[table] == reloaded[table], f'{table} differs ({how})'
 
 
+def test_a_reload_must_be_told_its_business_date(engine):
+    with pytest.raises(TypeError):
+        reload(engine, the_file())
+
+
 def test_the_comparison_is_not_empty(engine):
-    reload(engine, the_file())
+    reload(engine, the_file(), None)
     shown = snapshot(engine)
     assert len(shown['bronze.raw_order_lines']) == 24          # bronze holds every line of the file
     assert len(shown['bronze.loaded_weeks']) == 5
@@ -124,7 +129,7 @@ def test_the_comparison_is_not_empty(engine):
 
 
 def test_the_late_return_is_valid_in_its_own_month(engine):
-    reload(engine, the_file())
+    reload(engine, the_file(), None)
     returned = rows(engine, "SELECT units_sold, units_returned, description FROM gold.product_returns "
                             "WHERE stock_code = '21232' AND report_month = '2010-04-01'")
     assert returned == [(0, 4, 'TRINKET BOX')]

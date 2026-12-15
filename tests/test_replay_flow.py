@@ -162,6 +162,24 @@ def test_a_full_reload_with_no_week_due_refuses_and_keeps_every_row(setup, workb
     assert last_run(setup).status == 'failed'
 
 
+def test_a_business_date_after_the_end_of_the_data_is_refused_and_names_all_weeks(setup, workbook):
+    with pytest.raises(PipelineError, match='--all-weeks'):
+        run(workbook, business_date=date(2012, 1, 1))
+    assert counts(setup) == dict.fromkeys(TABLES, 0)
+    assert last_run(setup) is None
+
+
+def test_the_last_day_of_2011_is_still_a_business_date(setup, workbook):
+    run(workbook, business_date=date(2011, 12, 31))
+    assert last_run(setup).note == 'loaded 5 weeks; replay complete'
+
+
+def test_a_clock_that_runs_past_the_end_still_means_replay_complete(setup, workbook, monkeypatch):
+    monkeypatch.setattr(pipeline_flow.schedule, 'business_date_for', lambda today: date(2030, 1, 1))
+    run(workbook)
+    assert last_run(setup).note == 'loaded 5 weeks; replay complete'
+
+
 def test_accept_new_source_means_nothing_without_a_full_reload(setup, workbook, tmp_path):
     run(workbook, business_date=date(2010, 3, 15))
     with pytest.raises(PipelineError, match='not the one loaded'):

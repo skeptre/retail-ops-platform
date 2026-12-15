@@ -17,9 +17,26 @@ from src.source import online_retail
 
 OFFSET_WEEKS = 835
 
+# The data ends in the week of 5 December 2011. A business date a few weeks
+# later still means "everything"; one further out is more likely a typo.
+LAST_BUSINESS_DATE = date(2011, 12, 31)
+
 
 def business_date_for(today: date, offset_weeks: int = OFFSET_WEEKS) -> date:
     return today - timedelta(weeks=offset_weeks)
+
+
+def check_business_date(business_date: date) -> None:
+    """Refuse a business date given by hand that is past the end of the data.
+
+    The clock may run past it (a replay that is complete says so), but a date
+    typed by hand that far out would load every week by accident.
+    """
+    if business_date > LAST_BUSINESS_DATE:
+        raise PipelineError(
+            f'The business date {business_date} is after {LAST_BUSINESS_DATE}, when the data ends. '
+            'To load every week, use --all-weeks'
+        )
 
 
 def all_weeks() -> list:

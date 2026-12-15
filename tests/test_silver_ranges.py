@@ -96,7 +96,7 @@ def test_one_sold_and_a_thousand_returned_loads(engine, small_data_gate):
         {**base, 'line_no': '1', 'invoice': '500001', 'stock_code': '85123A', 'quantity': '1'},
         {**base, 'line_no': '2', 'invoice': 'C500002', 'stock_code': '85123A', 'quantity': '-1000'},
     ])
-    stats = reload(engine, Extract(lines=lines, sha256='x', origin='file'))
+    stats = reload(engine, Extract(lines=lines, sha256='x', origin='file'), None)
     assert stats['records_loaded'] == 2
     with engine.connect() as conn:
         rate = conn.execute(text(

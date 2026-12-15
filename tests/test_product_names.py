@@ -30,7 +30,7 @@ def names(engine, code=CODE) -> list:
 
 def load(engine, *line_rows):
     flat = [row for group in line_rows for row in group]
-    reload(engine, extract_of(*flat))
+    reload(engine, extract_of(*flat), None)
 
 
 def test_one_row_per_name_period(engine):

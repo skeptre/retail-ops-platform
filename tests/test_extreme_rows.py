@@ -20,7 +20,7 @@ BASE = {
 
 def load(engine, rows) -> dict:
     lines = pd.DataFrame([{**BASE, 'line_no': str(i + 1), **row} for i, row in enumerate(rows)])
-    return reload(engine, Extract(lines=lines, sha256='x', origin='file'))
+    return reload(engine, Extract(lines=lines, sha256='x', origin='file'), None)
 
 
 @pytest.fixture(autouse=True)

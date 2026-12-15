@@ -140,7 +140,7 @@ def test_the_api_answers_with_committed_data_during_a_week_load(engine, loaded_m
 def test_the_api_answers_with_committed_data_during_a_full_reload(engine, loaded_march, monkeypatch):
     before = {path: loaded_march.get(path).json() for path in PATHS}
 
-    during = ask_during(monkeypatch, loaded_march, lambda: pipeline_flow.reload(engine, the_file()))
+    during = ask_during(monkeypatch, loaded_march, lambda: pipeline_flow.reload(engine, the_file(), None))
 
     for path in PATHS:
         status, body = during[path]

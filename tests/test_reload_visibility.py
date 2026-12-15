@@ -37,7 +37,7 @@ def test_the_api_answers_with_old_data_during_an_uncommitted_reload(engine, extr
         monkeypatch.setattr(f'src.api.routers.{module}.API_TIMEOUT_S', 2)
     client = TestClient(app)
 
-    reload(engine, extracted)  # make sure there is something to read
+    reload(engine, extracted, None)  # make sure there is something to read
     before = {path: client.get(path).json() for path in PATHS}
     assert before[PATHS[0]], 'the test needs rows to compare'
 
@@ -52,7 +52,7 @@ def test_the_api_answers_with_old_data_during_an_uncommitted_reload(engine, extr
         real_run_checks(conn, *args)
 
     monkeypatch.setattr(pipeline_flow, 'run_checks', ask_the_api_then_check)
-    reload(engine, extracted)
+    reload(engine, extracted, None)
     connection.get_engine.cache_clear()
 
     for path in PATHS:

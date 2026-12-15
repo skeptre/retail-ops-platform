@@ -230,7 +230,7 @@ def _is_loaded(conn, week: date) -> bool:
                         {'week': week}).scalar()
 
 
-def reload(engine, extracted: Extract, business_date: Optional[date] = None, run_id: Optional[str] = None,
+def reload(engine, extracted: Extract, business_date: Optional[date], run_id: Optional[str] = None,
            lock=None) -> dict:
     """Replace bronze, silver and gold with every due week, in ONE transaction.
 
@@ -360,6 +360,8 @@ def run_pipeline(
     with hide_database_errors():
         engine = get_engine()
         source_url = source_url or os.getenv('SOURCE_URL') or DEFAULT_SOURCE_URL
+        if business_date is not None and not all_weeks:
+            schedule.check_business_date(business_date)
         if not all_weeks and business_date is None:
             business_date = schedule.business_date_for(date.today())
         business_date = None if all_weeks else business_date

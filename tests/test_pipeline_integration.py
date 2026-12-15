@@ -42,7 +42,7 @@ def extracted(workbook_path, tmp_path, small_data_gate):
 
 @pytest.fixture
 def loaded(engine, extracted, small_data_gate):
-    stats = reload(engine, extracted)
+    stats = reload(engine, extracted, None)
     return stats
 
 
@@ -64,7 +64,7 @@ def test_running_twice_changes_nothing(engine, extracted, loaded):
     before = counts(engine)
     revenue_before = scalar(engine, 'SELECT SUM(net_revenue) FROM gold.daily_market_sales')
 
-    reload(engine, extracted)
+    reload(engine, extracted, None)
 
     assert counts(engine) == before
     assert scalar(engine, 'SELECT SUM(net_revenue) FROM gold.daily_market_sales') == revenue_before
@@ -155,7 +155,7 @@ def test_failed_quality_gate_keeps_the_previous_load(engine, extracted, loaded, 
     # the fixture has one bad line, so a limit of 0% quarantined fails the gate
     monkeypatch.setenv('MAX_QUARANTINE_PCT', '0')
     with pytest.raises(ValueError, match='quarantine_rate_within_limit'):
-        reload(engine, extracted.__class__(lines=extracted.lines, sha256='x', origin='file'))
+        reload(engine, extracted.__class__(lines=extracted.lines, sha256='x', origin='file'), None)
 
     # the failed load was rolled back, the good one is still there
     assert counts(engine) == before

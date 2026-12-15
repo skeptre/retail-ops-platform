@@ -23,7 +23,7 @@ RETURNS = "WHERE stock_code = '22087'"
 
 @pytest.fixture
 def loaded(engine, workbook_path, tmp_path, small_data_gate):
-    reload(engine, extract(LocalStore(tmp_path / 'landing'), source_file=workbook_path, work_dir=tmp_path / 'w'))
+    reload(engine, extract(LocalStore(tmp_path / 'landing'), source_file=workbook_path, work_dir=tmp_path / 'w'), None)
 
 
 def corrupt_and_check(engine, sql: str) -> str:
