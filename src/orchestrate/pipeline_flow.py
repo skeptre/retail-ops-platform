@@ -35,8 +35,9 @@ from sqlalchemy import text
 
 from src.db.connection import get_engine
 from src.db.migrate import apply_schema
-from src.db.runs import holds_rows, loaded_source, mark_dead_runs, run_lock
-from src.errors import PipelineError, hide_database_errors, is_connection_error, safe_error
+from src.db import runs
+from src.db.runs import holds_rows, loaded_source, mark_dead_runs, record_failure, record_run_plan, run_lock
+from src.errors import PipelineError, hide_database_errors, is_connection_error
 from src.ingest import load_order_lines
 from src.ingest.extract import Extract, extract, raw_key
 from src.orchestrate import replay as schedule
@@ -78,41 +79,6 @@ CLEAR_STATEMENTS = [
     'DELETE FROM bronze.loaded_weeks',
     'TRUNCATE TABLE silver.order_lines, bronze.raw_order_lines RESTART IDENTITY',
 ]
-
-
-SUCCESS_SQL = """
-UPDATE bronze.pipeline_runs
-SET status = 'success',
-    finished_at = NOW(),
-    source_rows = :source_rows,
-    records_loaded = :records_loaded,
-    records_quarantined = :records_quarantined,
-    load_seconds = :load_seconds,
-    source_sha256 = :sha256,
-    source_origin = :origin,
-    covered_from = :covered_from,
-    covered_to = :covered_to,
-    note = :note
-WHERE run_id = :run_id
-"""
-
-PROGRESS_SQL = """
-UPDATE bronze.pipeline_runs SET covered_from = :covered_from, covered_to = :covered_to WHERE run_id = :run_id
-"""
-
-# What the run has loaded so far: the weeks recorded under its id, and their lines.
-RUN_TOTALS_SQL = """
-SELECT (SELECT COUNT(*) FROM bronze.loaded_weeks WHERE run_id = :run_id) AS weeks_loaded,
-       COUNT(*) AS source_rows,
-       COUNT(*) FILTER (WHERE NOT b._is_quarantined) AS records_loaded,
-       COUNT(*) FILTER (WHERE b._is_quarantined) AS records_quarantined
-FROM bronze.raw_order_lines b
-JOIN bronze.loaded_weeks w ON w.week_start = b.business_week
-WHERE w.run_id = :run_id
-"""
-
-# The days the database holds: the first loaded Monday to the last loaded Sunday.
-COVERED_SQL = 'SELECT MIN(week_start), MAX(week_start) + 6 FROM bronze.loaded_weeks'
 
 
 def _is_not_a_pipeline_error(task, task_run, state) -> bool:
@@ -160,40 +126,6 @@ def load_weeks(conn, by_week: dict, weeks: list, sha256: str, run_id: Optional[s
     return {'source_rows': source_rows, 'records_loaded': loaded, 'records_quarantined': quarantined}
 
 
-def _run_note(conn, weeks_loaded: int, verb: str) -> str:
-    done = conn.execute(text('SELECT EXISTS (SELECT 1 FROM bronze.loaded_weeks WHERE week_start = :last)'),
-                        {'last': online_retail.LAST_WEEK}).scalar()
-    if not weeks_loaded:
-        return 'replay complete' if done else 'nothing new to load'
-    note = f'{verb} {weeks_loaded} week{"" if weeks_loaded == 1 else "s"}'
-    return f'{note}; replay complete' if done else note
-
-
-def _record_success(conn, run_id: str, extracted: Extract, started: float, verb: str) -> None:
-    """Write the success row. Called inside the transaction of the run's last load.
-
-    The counts come from the weeks recorded under this run id, not from the
-    last attempt, so a run that was retried after a lost connection still
-    counts the weeks its first attempt committed.
-    """
-    totals = conn.execute(text(RUN_TOTALS_SQL), {'run_id': run_id}).fetchone()
-    covered_from, covered_to = conn.execute(text(COVERED_SQL)).fetchone()
-    conn.execute(text(SUCCESS_SQL), {
-        'source_rows': totals.source_rows, 'records_loaded': totals.records_loaded,
-        'records_quarantined': totals.records_quarantined,
-        'load_seconds': round(time.monotonic() - started, 2),
-        'sha256': extracted.sha256, 'origin': extracted.origin, 'run_id': run_id,
-        'covered_from': covered_from, 'covered_to': covered_to,
-        'note': _run_note(conn, totals.weeks_loaded, verb),
-    })
-
-
-def _record_progress(conn, run_id: str) -> None:
-    """After each week of a longer run, show how far the database has got."""
-    covered_from, covered_to = conn.execute(text(COVERED_SQL)).fetchone()
-    conn.execute(text(PROGRESS_SQL), {'covered_from': covered_from, 'covered_to': covered_to, 'run_id': run_id})
-
-
 def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Optional[str] = None,
            lock=None) -> dict:
     """Load every week that is due and not loaded yet, one transaction per week.
@@ -223,16 +155,16 @@ def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Op
                 for key, value in week_stats.items():
                     stats[key] += value
             if run_id and position == len(due) - 1:
-                _record_success(conn, run_id, extracted, started, 'loaded')
+                runs.record_success(conn, run_id, extracted, started, 'loaded')
             elif run_id:
-                _record_progress(conn, run_id)
+                runs.record_progress(conn, run_id)
             if lock:
                 lock.check()
         logger.info(f'Week {week}: committed in {time.monotonic() - week_started:.2f}s')
 
     if run_id and not due:
         with engine.begin() as conn:
-            _record_success(conn, run_id, extracted, started, 'loaded')
+            runs.record_success(conn, run_id, extracted, started, 'loaded')
     stats['load_seconds'] = round(time.monotonic() - started, 2)
     return stats
 
@@ -282,7 +214,7 @@ def reload(engine, extracted: Extract, business_date: Optional[date], run_id: Op
             conn.execute(text(statement))
         stats = load_weeks(conn, by_week, weeks, extracted.sha256, run_id)
         if run_id:
-            _record_success(conn, run_id, extracted, started, 'reloaded')
+            runs.record_success(conn, run_id, extracted, started, 'reloaded')
         if lock:
             lock.check()
 
@@ -310,35 +242,6 @@ def task_load(engine, extracted: Extract, mode: str, business_date: Optional[dat
             stats = replay(engine, extracted, business_date, run_id=run_id, lock=lock)
     logger.info(f'Load committed: {stats}')
     return stats
-
-
-def record_failure(engine, run_id: str, exc: BaseException) -> None:
-    """Write the failure on the run row. Never raises.
-
-    If the database is the thing that failed, this write fails too. That must
-    not replace the original error, which is the one worth reading.
-    """
-    try:
-        with engine.begin() as conn:
-            conn.execute(text("""
-                UPDATE bronze.pipeline_runs
-                SET status = 'failed', finished_at = NOW(), error_message = :err
-                WHERE run_id = :run_id
-            """), {'err': safe_error(exc)[:2000], 'run_id': run_id})
-    except Exception as write_error:
-        logging.getLogger(__name__).warning(f'Could not record the failure ({type(write_error).__name__})')
-
-
-def record_run_plan(engine, run_id: str, extracted: Extract, mode: str, business_date: Optional[date]) -> None:
-    """Save the file's hash and size and what the run set out to do, so a failed run has them."""
-    with engine.begin() as conn:
-        conn.execute(text("""
-            UPDATE bronze.pipeline_runs
-            SET source_sha256 = :sha256, source_origin = :origin, source_rows = :rows,
-                mode = :mode, business_date = :business_date
-            WHERE run_id = :run_id
-        """), {'sha256': extracted.sha256, 'origin': extracted.origin, 'rows': len(extracted.lines),
-               'mode': mode, 'business_date': business_date, 'run_id': run_id})
 
 
 def check_older_data(engine, loaded: Optional[tuple], full_reload: bool) -> None:

@@ -9,6 +9,7 @@ from datetime import date
 import pytest
 from sqlalchemy import text
 
+from src.db import runs
 from src.errors import PipelineError
 from src.orchestrate import pipeline_flow
 from src.orchestrate.pipeline_flow import replay
@@ -81,7 +82,6 @@ def test_the_weeks_are_recorded_with_their_file_and_rules(engine):
 
 def test_a_week_loaded_meanwhile_is_skipped_inside_the_transaction(engine, monkeypatch):
     """The list of due weeks is made first. A week that was loaded after that is not loaded twice."""
-    from src.orchestrate import pipeline_flow
 
     def another_run_loaded_week_one(*args, **kwargs):
         with engine.begin() as conn:
@@ -100,13 +100,13 @@ def test_the_success_row_commits_with_the_last_week_or_not_at_all(engine, monkey
     with engine.begin() as conn:
         run_id = str(conn.execute(text("INSERT INTO bronze.pipeline_runs (flow_name, status) "
                                        "VALUES ('rt-replay', 'running') RETURNING run_id")).scalar())
-    real = pipeline_flow._record_success
+    real = runs.record_success
 
     def write_then_fail(*args, **kwargs):
         real(*args, **kwargs)
         raise PipelineError('failed after the success row was written')
 
-    monkeypatch.setattr(pipeline_flow, '_record_success', write_then_fail)
+    monkeypatch.setattr(runs, 'record_success', write_then_fail)
     try:
         with pytest.raises(PipelineError, match='after the success row'):
             replay(engine, the_file(), date(2010, 3, 15), run_id=run_id)
