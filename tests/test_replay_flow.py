@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from src.errors import PipelineError
+from src.ingest.extract import raw_key
 from src.orchestrate import pipeline_flow
 from src.source import online_retail
 from src.validate.quality_checks import QualityGateError
@@ -96,6 +97,7 @@ def test_a_failing_week_fails_the_run_and_keeps_the_earlier_weeks(setup, tmp_pat
     status = last_run(setup)
     assert (status.status, status.covered_from, status.covered_to) == ('failed', W1, date(2010, 3, 14))
     assert 'quarantine_rate_within_limit' in status.error_message
+    assert 'week of 2010-03-15' in status.error_message   # the week that failed
     assert loaded(setup) == [W1, W2]
 
 
@@ -143,6 +145,16 @@ def test_a_different_source_stops_the_run_and_changes_nothing(setup, workbook, t
 
     assert counts(setup) == before
     assert last_run(setup).status == 'failed'
+
+
+def test_a_different_source_message_offers_the_archived_workbook(setup, workbook, tmp_path):
+    run(workbook, business_date=date(2010, 3, 15))
+    loaded_sha = scalar(setup, 'SELECT source_sha256 FROM bronze.loaded_weeks LIMIT 1')
+
+    with pytest.raises(PipelineError, match='--source-file') as caught:
+        run(other_file(tmp_path), all_weeks=True, full_reload=True)
+
+    assert raw_key(loaded_sha) in str(caught.value)
 
 
 def test_a_different_rules_version_stops_the_run_and_changes_nothing(setup, workbook, monkeypatch):

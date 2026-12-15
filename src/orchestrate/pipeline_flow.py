@@ -38,7 +38,7 @@ from src.db.migrate import apply_schema
 from src.db.runs import holds_rows, loaded_source, mark_dead_runs, run_lock
 from src.errors import PipelineError, hide_database_errors, is_connection_error, safe_error
 from src.ingest import load_order_lines
-from src.ingest.extract import Extract, extract
+from src.ingest.extract import Extract, extract, raw_key
 from src.orchestrate import replay as schedule
 from src.source import online_retail
 from src.source.online_retail import DEFAULT_SOURCE_URL
@@ -50,7 +50,7 @@ from src.transform import (
     silver_order_lines,
     silver_product_names,
 )
-from src.validate.quality_checks import run_checks
+from src.validate.quality_checks import QualityGateError, run_checks
 
 load_dotenv()
 
@@ -219,7 +219,7 @@ def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Op
             # The list was made before the lock check and the wait for the
             # transaction, so look again: a loaded week must never load twice.
             if not _is_loaded(conn, week):
-                week_stats = load_weeks(conn, by_week, [week], extracted.sha256, run_id)
+                week_stats = _load_one_week(conn, by_week, week, extracted.sha256, run_id)
                 for key, value in week_stats.items():
                     stats[key] += value
             if run_id and position == len(due) - 1:
@@ -235,6 +235,14 @@ def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Op
             _record_success(conn, run_id, extracted, started, 'loaded')
     stats['load_seconds'] = round(time.monotonic() - started, 2)
     return stats
+
+
+def _load_one_week(conn, by_week: dict, week: date, sha256: str, run_id: Optional[str]) -> dict:
+    """Load one week, and say which week it was if the quality gate refuses it."""
+    try:
+        return load_weeks(conn, by_week, [week], sha256, run_id)
+    except QualityGateError as exc:
+        raise QualityGateError(f'The week of {week} failed. {exc}') from None
 
 
 def _loaded_weeks(engine) -> list:
@@ -359,7 +367,8 @@ def check_source(loaded: Optional[tuple], extracted: Extract, accept_new_source:
     if loaded and loaded[0] and loaded[0] != extracted.sha256 and not accept_new_source:
         raise PipelineError(
             f'The source file ({extracted.sha256[:12]}) is not the one loaded ({loaded[0][:12]}). '
-            'Run with --full-reload --accept-new-source to load the new file'
+            'To load the new file, run with --full-reload --accept-new-source. To rebuild the loaded file '
+            f'instead, pass its archived workbook with --source-file (in the landing store: {raw_key(loaded[0])})'
         )
 
 
