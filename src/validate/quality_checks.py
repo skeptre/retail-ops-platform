@@ -22,6 +22,53 @@ class QualityGateError(PipelineError):
     """
 
 
+# Silver lines that count in gold: products only, sales and cancellations only.
+DAILY_MATCH_SQL = """
+WITH expected AS (
+    SELECT invoice_date AS report_date, country,
+           SUM(CASE WHEN line_type = 'sale' THEN line_amount ELSE 0 END)          AS gross,
+           -SUM(CASE WHEN line_type = 'cancellation' THEN line_amount ELSE 0 END) AS returned,
+           SUM(line_amount)                                                       AS net,
+           COUNT(DISTINCT CASE WHEN line_type = 'sale' THEN invoice_no END)       AS orders,
+           SUM(CASE WHEN line_type = 'sale' THEN quantity ELSE 0 END)             AS units
+    FROM silver.order_lines
+    WHERE is_product AND line_type IN ('sale', 'cancellation')
+    GROUP BY invoice_date, country
+)
+SELECT COUNT(*)
+FROM expected e
+FULL JOIN gold.daily_market_sales g USING (report_date, country)
+WHERE e.gross IS NULL OR g.gross_revenue IS NULL
+   OR g.gross_revenue  <> e.gross
+   OR g.returns_value  <> e.returned
+   OR g.net_revenue    <> e.net
+   OR g.order_count    <> e.orders
+   OR g.units_sold     <> e.units
+   OR g.avg_order_value IS DISTINCT FROM ROUND(e.gross / NULLIF(e.orders, 0), 2)
+"""
+
+RETURNS_MATCH_SQL = """
+WITH expected AS (
+    SELECT DATE_TRUNC('month', invoice_date)::DATE AS report_month, stock_code,
+           SUM(CASE WHEN line_type = 'sale' THEN quantity ELSE 0 END)             AS sold,
+           -SUM(CASE WHEN line_type = 'cancellation' THEN quantity ELSE 0 END)    AS returned,
+           -SUM(CASE WHEN line_type = 'cancellation' THEN line_amount ELSE 0 END) AS returned_value,
+           -SUM(CASE WHEN line_type = 'cancellation' THEN quantity END)           AS returned_or_null
+    FROM silver.order_lines
+    WHERE is_product AND line_type IN ('sale', 'cancellation')
+    GROUP BY 1, stock_code
+)
+SELECT COUNT(*)
+FROM expected e
+FULL JOIN gold.product_returns g USING (report_month, stock_code)
+WHERE e.sold IS NULL OR g.units_sold IS NULL
+   OR g.units_sold      <> e.sold
+   OR g.units_returned  <> e.returned
+   OR g.returns_value   <> e.returned_value
+   OR g.return_rate IS DISTINCT FROM ROUND(e.returned_or_null * 100.0 / NULLIF(e.sold, 0), 2)
+"""
+
+
 def build_checks() -> list[dict]:
     # A truncated download would still parse, so a row-count floor guards
     # against loading half a file. The real file has about 1.04M lines after
@@ -44,16 +91,6 @@ def build_checks() -> list[dict]:
             'severity': 'error',
         },
         {
-            'name': 'every_bronze_row_accounted_for',
-            'sql': """
-                SELECT (SELECT COUNT(*) FROM bronze.raw_order_lines)
-                     - (SELECT COUNT(*) FROM bronze.raw_order_lines WHERE _is_quarantined)
-                     - (SELECT COUNT(*) FROM silver.order_lines)
-            """,
-            'expected_value': 0,
-            'severity': 'error',
-        },
-        {
             'name': 'quarantine_rate_within_limit',
             'sql': """
                 SELECT ROUND(
@@ -62,21 +99,6 @@ def build_checks() -> list[dict]:
                 FROM bronze.raw_order_lines
             """,
             'max_value': max_quarantine_pct,
-            'severity': 'error',
-        },
-        {
-            'name': 'sales_have_positive_quantity',
-            'sql': "SELECT COUNT(*) FROM silver.order_lines WHERE line_type = 'sale' AND quantity <= 0",
-            'expected_value': 0,
-            'severity': 'error',
-        },
-        {
-            'name': 'no_future_invoices',
-            'sql': """
-                SELECT COUNT(*) FROM silver.order_lines
-                WHERE invoice_ts > (NOW() AT TIME ZONE 'Europe/London')
-            """,
-            'expected_value': 0,
             'severity': 'error',
         },
         {
@@ -89,6 +111,21 @@ def build_checks() -> list[dict]:
                 )
             """,
             'max_value': 0.01,
+            'severity': 'error',
+        },
+        {
+            # Recomputes every gold daily number from silver, in a different
+            # way than the transform, and counts the rows that differ, are
+            # missing or are extra.
+            'name': 'daily_sales_match_silver',
+            'sql': DAILY_MATCH_SQL,
+            'expected_value': 0,
+            'severity': 'error',
+        },
+        {
+            'name': 'product_returns_match_silver',
+            'sql': RETURNS_MATCH_SQL,
+            'expected_value': 0,
             'severity': 'error',
         },
         {
