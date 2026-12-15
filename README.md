@@ -197,11 +197,11 @@ Products have one name this early. Renames start in August 2010: load up to
 | Option | What it does |
 | --- | --- |
 | none | Business date from the clock, load what is due |
-| `--business-date YYYY-MM-DD` | Use this date instead of the clock |
+| `--business-date YYYY-MM-DD` | Use this date instead of the clock. A date after 31 December 2011 is refused: use `--all-weeks` |
 | `--all-weeks` | Every week of the file (not with `--business-date`) |
-| `--full-reload` | Clear bronze, silver and gold and load every due week in one transaction. This is also the only normal run that looks for a new download |
+| `--full-reload` | Clear bronze, silver and gold and load every due week in one transaction. It refuses, before clearing anything, if no week is due. It is also the only normal run that looks for a new download, and the way out of data loaded by an older version |
 | `--accept-new-source` | With `--full-reload` only: accept a file that differs from the loaded one |
-| `--source-file PATH` | Use a local `.xlsx` instead of downloading |
+| `--source-file PATH` | Use a local `.xlsx` instead of downloading. The archived copy of the loaded file, `raw/online_retail_ii/sha256=<hash>/online_retail_II.xlsx` under the landing folder, works too |
 | `--source-url URL` | Another download address (or the `SOURCE_URL` variable) |
 
 `python -m src.db.report` prints a summary of the latest run.
@@ -212,12 +212,14 @@ Products have one name this early. Renames start in August 2010: load up to
 | --- | --- | --- |
 | It runs twice with the same date | The second run loads nothing and succeeds with the note `nothing new to load`. A run that starts while another is working is refused (database advisory lock) | `test_replay_flow.py`, `test_flow.py`; demo step 2 |
 | It misses weeks | The next run loads every week that is over, oldest first, one transaction each | `test_replay_run.py`, `test_replay_flow.py`; demo step 3 |
-| The download is bad (a web page, a cut zip, the wrong archive) | The file is refused before anything is archived or loaded and the run is marked failed. Only the first run and `--full-reload` download. With `--full-reload`, a failed download falls back to the archived copy of the loaded file | `test_source_check.py`, `test_download_limits.py` |
+| The download is bad (a web page, a cut zip, the wrong archive) | The file is refused before anything is archived or loaded and the run is marked failed. Only the first run and `--full-reload` download, and a normal run whose archived copy has gone missing downloads once and carries on if the file has the loaded hash. With `--full-reload`, a failed download falls back to the archived copy of the loaded file. A download is stopped after 600 seconds even if bytes keep trickling in, at 200 MB, and if it is redirected from https to http. A workbook that unpacks to more than 1 GB (the real one is 317 MB) is not parsed | `test_source_check.py`, `test_download_limits.py`, `test_source.py` |
 | The file is half there | A file with under 1,000,000 lines, or no lines in the file's first or last week, is refused before it is archived. A file cut in the middle cannot be opened: the run fails with `BadZipFile` and loads 0 lines (tried on the real file cut at 20 MB) | `test_source_check.py` |
 | One row is bad | The line stays in bronze with a reason and never reaches silver. It counts towards that week's quarantine rate, and the gate fails the week if more than 5% of its lines are quarantined | `test_week_load.py`, `test_extreme_rows.py` |
-| A week fails the gate | That week rolls back alone. Earlier weeks stay, later weeks are not loaded, the run is marked failed with the check names, and the next run starts at that week again | `test_replay_run.py`, `test_replay_flow.py`; the rollback demo above |
+| A week fails the gate | That week rolls back alone. Earlier weeks stay, later weeks are not loaded, the run is marked failed with the week and the check names, and the next run starts at that week again | `test_replay_run.py`, `test_replay_flow.py`; the rollback demo above |
 | The process is killed during a load | PostgreSQL rolls back the open week. Weeks already committed stay. The lock goes with the connection, so the run shows as `interrupted` in the report and the API, and the next run carries on from the first unloaded week (killed with `kill -9` on the real file) | `test_flow.py`, `test_runs.py` |
-| The source file changes | The run stops before loading: "not the one loaded". Nothing changes. A new rules version stops it the same way. The way out is `--full-reload` (add `--accept-new-source` for a new file) | `test_replay_flow.py` |
+| The source file changes | The run stops before loading: "not the one loaded". Nothing changes. A new rules version stops it the same way. The way out is `--full-reload` (add `--accept-new-source` for a new file, or pass the archived workbook with `--source-file` to rebuild the loaded file under the new rules) | `test_replay_flow.py` |
+| The database was filled by an older version | Rows but no loaded weeks: the run stops, changes nothing and says to run once with `--full-reload` | `test_replay_flow.py` |
+| A full reload is asked for a date before the first week ends | It refuses before clearing anything, so the data stays | `test_replay_flow.py` |
 | The database is down | Down at the start: the run fails at once and nothing changes. Connection lost during a load: the load is retried once after 30 s, then the run fails. A run that cannot write its own failure stays `running` and is shown as `interrupted`. Errors show only their type and SQLSTATE, never the host or the password. The API answers 503 `Database unavailable` and `/health` answers 503 `unhealthy` | `test_flow.py`, `test_connection.py`, `test_api.py` |
 
 ## Design decisions
@@ -302,7 +304,6 @@ loaded and the days and months they touch. Rate checks judge the worst week.
 | Gold daily sales match a fresh calculation from silver | Error | 0 rows differ |
 | Gold product returns match a fresh calculation from silver | Error | 0 rows differ |
 | Cancellation rate of each week | Warning | at most 5% (`MAX_CANCELLATION_PCT`) |
-| Gold product returns not empty | Warning | at least 1 row |
 
 An error rolls the week back and marks the run `failed`. A warning is logged.
 
@@ -334,12 +335,13 @@ retail-ops-platform/
 │   ├── source/          # Download and read the UCI workbook
 │   ├── storage/         # Archive: local folder (Azure Blob code exists, unused)
 │   ├── ingest/          # Extract (archive + Parquet) and bronze COPY
-│   ├── orchestrate/     # Prefect flow, week rules in replay.py
+│   ├── orchestrate/     # Prefect flow and command line (pipeline_flow.py), week loading (loading.py)
 │   ├── transform/       # Silver and gold SQL, product names
 │   ├── validate/        # Quality gate
 │   ├── api/             # FastAPI app and routers
-│   └── db/              # Connection, migrations, run lock, run report
-├── tests/               # 281 tests
+│   ├── weeks.py         # Which weeks exist, which are due, which week a line is in
+│   └── db/              # Connection, migrations, run lock and run records, run report
+├── tests/               # 312 tests
 └── docs/                # Azure setup guide (not switched on)
 ```
 
@@ -351,7 +353,9 @@ docker compose -f docker/docker-compose.yml exec postgres createdb -U retail ret
 TEST_DATABASE_URL=postgresql://retail:retail123@localhost:5432/retail_ops_test python -m pytest tests -q
 ```
 
-All 281 tests pass with the variable set. The integration tests load small
+All 312 tests pass with the variable set; without it the database tests are skipped. No test can reach
+the internet (a connection to another machine fails the test), so a download is always served
+from 127.0.0.1 or faked. The integration tests load small
 workbooks shaped like the real file (a cancellation, a guest checkout, postage,
 a duplicate line, a bad quantity, the sheet overlap) through the real pipeline.
 They **replace all pipeline data** in the database they connect to, so they read
