@@ -23,18 +23,6 @@ def test_expected_value_fails():
     assert evaluate({'expected_value': 0}, 5) is False
 
 
-def test_min_value_passes():
-    assert evaluate({'min_value': 1}, 100) is True
-
-
-def test_min_value_fails_on_empty():
-    assert evaluate({'min_value': 1}, 0) is False
-
-
-def test_min_value_fails_on_null():
-    assert evaluate({'min_value': 1}, None) is False
-
-
 def test_thresholds_come_from_the_environment(monkeypatch):
     monkeypatch.setenv('MAX_QUARANTINE_PCT', '2.5')
     checks = {c['name']: c for c in build_checks([date(2010, 3, 1)], 10)}
@@ -44,4 +32,4 @@ def test_thresholds_come_from_the_environment(monkeypatch):
 def test_every_check_has_a_rule_and_a_severity():
     for check in build_checks([date(2010, 3, 1)], 10):
         assert check['severity'] in ('error', 'warning')
-        assert any(k in check for k in ('expected_value', 'max_value', 'min_value'))
+        assert any(k in check for k in ('expected_value', 'max_value'))

@@ -74,5 +74,7 @@ def test_the_checks_that_could_never_fail_are_gone():
     assert not names & {'every_bronze_row_accounted_for', 'sales_have_positive_quantity', 'no_future_invoices',
                       # the source check now guards the file size; the daily check covers revenue
                       'bronze_row_count_at_least_expected', 'silver_order_lines_not_empty',
-                      'gold_revenue_matches_silver'}
+                      'gold_revenue_matches_silver',
+                      # after the first week gold is never empty, so this could not fail
+                      'gold_product_returns_not_empty'}
     assert {'daily_sales_match_silver', 'product_returns_match_silver'} <= names

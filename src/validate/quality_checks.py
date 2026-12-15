@@ -149,12 +149,6 @@ def build_checks(weeks, source_rows: int) -> list[dict]:
             'max_value': max_cancellation_pct,
             'severity': 'warning',
         },
-        {
-            'name': 'gold_product_returns_not_empty',
-            'sql': 'SELECT COUNT(*) FROM gold.product_returns',
-            'min_value': 1,
-            'severity': 'warning',
-        },
     ]
     for check in checks:
         check['params'] = params
@@ -166,8 +160,6 @@ def evaluate(check: dict, result) -> bool:
     if 'expected_value' in check and result != check['expected_value']:
         return False
     if 'max_value' in check and float(result or 0) > check['max_value']:
-        return False
-    if 'min_value' in check and (result is None or result < check['min_value']):
         return False
     return True
 
