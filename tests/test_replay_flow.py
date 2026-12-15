@@ -247,6 +247,19 @@ def test_a_lost_lock_stops_the_run_before_the_next_week(setup, workbook, monkeyp
     assert loaded(setup) == [W1, W2]
 
 
+def test_the_flow_hands_its_lock_to_a_full_reload(setup, workbook, monkeypatch):
+    real = pipeline_flow.reload
+    seen = []
+
+    def spy(engine, extracted, business_date, run_id=None, lock=None):
+        seen.append(lock)
+        return real(engine, extracted, business_date, run_id=run_id, lock=lock)
+
+    monkeypatch.setattr(pipeline_flow, 'reload', spy)
+    run(workbook, all_weeks=True, full_reload=True)
+    assert len(seen) == 1 and seen[0] is not None
+
+
 # ---- data from an older version is never changed without being asked -------
 
 def make_older_database(engine, workbook):

@@ -7,7 +7,7 @@ import time
 import pytest
 from sqlalchemy import text
 
-from src.db import connection, report
+from src.db import connection, report, runs
 from src.db.runs import RUN_LOCK_ID, RUN_STATUS_SQL, loaded_source, run_lock
 from src.errors import PipelineError
 from src.ingest.extract import Extract
@@ -277,7 +277,7 @@ def insert_running_row(engine) -> str:
         )).scalar())
 
 
-def test_the_success_row_is_written_inside_the_load_transaction(engine, small_data_gate):
+def test_a_reload_writes_its_success_row_with_the_run_counts(engine, small_data_gate):
     run_id = insert_running_row(engine)
     stats = reload(engine, tiny_extract(), None, run_id=run_id)
     with engine.connect() as conn:
@@ -287,6 +287,41 @@ def test_the_success_row_is_written_inside_the_load_transaction(engine, small_da
             FROM bronze.pipeline_runs WHERE run_id = :r"""), {'r': run_id}).fetchone()
     assert tuple(row) == ('success', True, 1, 1, 0, 'f' * 64, 'file', True)
     assert stats['records_loaded'] == 1
+
+
+def test_a_reloads_success_row_commits_with_its_data_or_not_at_all(empty_pipeline, engine, small_data_gate, monkeypatch):
+    """If anything fails after the success row is written, the whole reload must go back."""
+    run_id = insert_running_row(engine)
+    before = scalar(engine, 'SELECT COUNT(*) FROM bronze.raw_order_lines')
+    real = runs.record_success
+
+    def write_then_fail(*args, **kwargs):
+        real(*args, **kwargs)
+        raise PipelineError('failed after the success row was written')
+
+    monkeypatch.setattr(runs, 'record_success', write_then_fail)
+    with pytest.raises(PipelineError, match='after the success row'):
+        reload(engine, tiny_extract(), None, run_id=run_id)
+
+    assert scalar(engine, 'SELECT COUNT(*) FROM bronze.raw_order_lines') == before
+    assert scalar(engine, f"SELECT status FROM bronze.pipeline_runs WHERE run_id = '{run_id}'") == 'running'
+
+
+def test_a_reload_checks_its_lock_again_just_before_the_commit(engine, small_data_gate):
+    """The first check passes; the lock is lost while loading, so the second must stop the commit."""
+    before = scalar(engine, 'SELECT COUNT(*) FROM bronze.raw_order_lines')
+
+    class LostAfterTheFirstCheck:
+        checks = 0
+
+        def check(self):
+            LostAfterTheFirstCheck.checks += 1
+            if LostAfterTheFirstCheck.checks > 1:
+                raise PipelineError('The run lock was lost')
+
+    with pytest.raises(PipelineError, match='lost'):
+        reload(engine, tiny_extract(), None, lock=LostAfterTheFirstCheck())
+    assert scalar(engine, 'SELECT COUNT(*) FROM bronze.raw_order_lines') == before
 
 
 def test_a_rolled_back_load_leaves_the_run_unfinished(engine, small_data_gate, monkeypatch):
