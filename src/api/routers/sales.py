@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Query
 from sqlalchemy import text
 
-from src.db.connection import get_engine
+from src.db.connection import API_TIMEOUT_S, get_engine
 
 router = APIRouter()
 
@@ -31,7 +31,7 @@ def daily_sales(
         params['end_date'] = end_date
     sql += ' ORDER BY report_date DESC, net_revenue DESC LIMIT :limit'
 
-    engine = get_engine()
+    engine = get_engine(API_TIMEOUT_S)
     with engine.connect() as conn:
         rows = conn.execute(text(sql), params).fetchall()
     return [dict(row._mapping) for row in rows]
@@ -67,7 +67,7 @@ def sales_summary(period: str = '7d'):
             )                                                    AS top_market
         FROM window_rows
     """
-    engine = get_engine()
+    engine = get_engine(API_TIMEOUT_S)
     with engine.connect() as conn:
         row = conn.execute(text(sql), {'days': days}).fetchone()
     return dict(row._mapping) if row is not None else {}

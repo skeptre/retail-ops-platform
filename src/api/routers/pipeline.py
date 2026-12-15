@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Query
 from sqlalchemy import text
-from src.db.connection import get_engine
+from src.db.connection import API_TIMEOUT_S, get_engine
 
 router = APIRouter()
 
@@ -24,7 +24,7 @@ def pipeline_runs(limit: int = Query(10, ge=1, le=100)):
         ORDER BY started_at DESC
         LIMIT :limit
     """
-    engine = get_engine()
+    engine = get_engine(API_TIMEOUT_S)
     with engine.connect() as conn:
         rows = conn.execute(text(sql), {'limit': limit}).fetchall()
     return [dict(row._mapping) for row in rows]
