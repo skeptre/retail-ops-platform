@@ -176,34 +176,67 @@ def _normalise_header(name: str) -> str:
     return re.sub(r'[^a-z0-9]', '', str(name).lower())
 
 
+def _clean_sheet(sheet_name: str, frame: pd.DataFrame) -> pd.DataFrame:
+    """Map the headers to our names and stop if the columns are not exactly the expected ones."""
+    frame = frame.rename(columns={c: HEADER_MAP.get(_normalise_header(c), c) for c in frame.columns})
+    expected = COLUMNS[2:]
+    missing = [c for c in expected if c not in frame.columns]
+    unexpected = [str(c) for c in frame.columns if c not in expected]
+    if missing or unexpected:
+        raise PipelineError(
+            f'Sheet "{sheet_name}" does not have the expected columns: '
+            f'missing {missing or "none"}, unexpected {unexpected or "none"}'
+        )
+    return frame[expected].dropna(how='all').copy()
+
+
+def _drop_shared_invoices(earlier: pd.DataFrame, frame: pd.DataFrame, sheet_name: str) -> pd.DataFrame:
+    """Drop the invoices this sheet repeats from an earlier one, if the copies are identical.
+
+    The sheets overlap for a few days in December 2010. In the real file the
+    shared invoices match line for line, so dropping them loses nothing. If a
+    later file differs, dropping would hide real lines, so it stops instead.
+    """
+    shared = set(earlier['invoice'].dropna()) & set(frame['invoice'].dropna())
+    if not shared:
+        return frame
+
+    def lines_by_invoice(data: pd.DataFrame) -> dict:
+        grouped = {}
+        for row in data[data['invoice'].isin(shared)][COLUMNS[2:]].fillna('').itertuples(index=False):
+            grouped.setdefault(row[0], []).append(row)
+        return grouped
+
+    before, now = lines_by_invoice(earlier), lines_by_invoice(frame)
+    differing = [invoice for invoice in shared if before.get(invoice) != now.get(invoice)]
+    if differing:
+        raise PipelineError(
+            f'{len(shared):,} invoices appear on two sheets and {len(differing):,} of them differ: '
+            f'{sum(len(v) for v in before.values()):,} lines on the earlier sheets, '
+            f'{sum(len(v) for v in now.values()):,} lines on "{sheet_name}"'
+        )
+    logger.info(f'Sheet "{sheet_name}": dropped {sum(len(v) for v in now.values()):,} lines '
+                f'of {len(shared):,} invoices that are identical on an earlier sheet')
+    return frame[~frame['invoice'].isin(shared)]
+
+
 def read_workbook(path: Path) -> pd.DataFrame:
     """Read every sheet as text and return one frame of invoice lines.
 
-    - Headers are mapped to snake_case names.
-    - Rows of a later sheet whose invoice already appeared on an earlier sheet
-      are dropped (the December 2010 overlap).
+    - Headers are mapped to snake_case names; any other set of columns stops the load.
+    - Invoices that a later sheet repeats from an earlier one are dropped when
+      the copies are identical (the December 2010 overlap), else the load stops.
     - line_no is the row's position in the combined file. The file is static,
       so the same line always gets the same number, which gives silver a
       stable primary key.
     """
     sheets = pd.read_excel(path, sheet_name=None, dtype=str, engine='openpyxl')
     frames = []
-    seen_invoices: set[str] = set()
 
     for sheet_name, frame in sheets.items():
-        frame = frame.rename(columns={c: HEADER_MAP.get(_normalise_header(c), c) for c in frame.columns})
-        missing = [c for c in COLUMNS[2:] if c not in frame.columns]
-        if missing:
-            raise ValueError(f'Sheet "{sheet_name}" is missing columns: {missing}')
-
-        frame = frame[COLUMNS[2:]].copy()
-        frame = frame.dropna(how='all')
-        before = len(frame)
-        frame = frame[~frame['invoice'].isin(seen_invoices)]
-        dropped = before - len(frame)
-        if dropped:
-            logger.info(f'Sheet "{sheet_name}": dropped {dropped:,} rows already on an earlier sheet')
-        seen_invoices.update(frame['invoice'].dropna().unique())
+        frame = _clean_sheet(sheet_name, frame)
+        if frames:
+            frame = _drop_shared_invoices(pd.concat(frames), frame, sheet_name)
 
         frame.insert(0, 'source_sheet', sheet_name)
         frames.append(frame)
