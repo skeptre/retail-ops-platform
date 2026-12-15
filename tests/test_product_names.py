@@ -7,7 +7,7 @@ first name. A month without such a sale keeps the earlier name.
 import pytest
 
 from tests.lines import extract_of, load_these_weeks, make_lines, rows, scalar
-from src.orchestrate.pipeline_flow import reload
+from src.orchestrate.loading import reload
 
 CODE = '85123A'
 

@@ -12,7 +12,7 @@ from src.db.runs import RUN_LOCK_ID, RUN_STATUS_SQL, loaded_source, run_lock
 from src.errors import PipelineError
 from src.ingest.extract import Extract
 from src.orchestrate import pipeline_flow
-from src.orchestrate.pipeline_flow import reload
+from src.orchestrate.loading import reload
 
 
 def status_of(engine, flow_name: str) -> str:
@@ -258,7 +258,7 @@ def tiny_extract(bad_line=False):
 def test_a_load_does_not_start_without_the_lock(engine, small_data_gate, monkeypatch):
     """After both connections drop, a retry must fail at once, not load a million rows first."""
     started = []
-    monkeypatch.setattr('src.orchestrate.pipeline_flow.load_order_lines.load',
+    monkeypatch.setattr('src.orchestrate.loading.load_order_lines.load',
                         lambda *a, **k: started.append(1))
 
     class LostLock:

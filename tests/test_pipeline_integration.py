@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import text
 
 from src.ingest.extract import extract
-from src.orchestrate.pipeline_flow import reload
+from src.orchestrate.loading import reload
 from src.storage.local import LocalStore
 
 TABLES = [

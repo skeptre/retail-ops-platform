@@ -9,7 +9,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from src.orchestrate.pipeline_flow import reload, replay
+from src.orchestrate.loading import reload, replay
 from tests.lines import W1, W2, W3, W4, W5, extract_of, rows
 
 # Every column except load timestamps and internal ids.

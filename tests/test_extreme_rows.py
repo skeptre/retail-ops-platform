@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import text
 
 from src.ingest.extract import Extract
-from src.orchestrate.pipeline_flow import reload
+from src.orchestrate.loading import reload
 
 BASE = {
     'source_sheet': 'Year 2009-2010', 'description': 'D', 'customer_id': '13085',

@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from src.ingest.extract import Extract
 from src.orchestrate import replay
-from src.orchestrate.pipeline_flow import load_weeks
+from src.orchestrate.loading import load_weeks
 
 SHA = 'f' * 64
 

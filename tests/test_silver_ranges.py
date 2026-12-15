@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import text
 
 from src.ingest.extract import Extract
-from src.orchestrate.pipeline_flow import reload
+from src.orchestrate.loading import reload
 from src.transform import silver_order_lines
 
 GOOD = {

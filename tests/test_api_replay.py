@@ -8,7 +8,7 @@ from sqlalchemy import text
 
 from src.api.main import app
 from src.db import connection, report
-from src.orchestrate import pipeline_flow
+from src.orchestrate import loading
 from tests.lines import the_file
 
 NAMES = [
@@ -115,14 +115,14 @@ def loaded_march(engine, five_weeks, client, monkeypatch):
         monkeypatch.setattr(f'src.api.routers.{module}.API_TIMEOUT_S', 2)
     with engine.begin() as conn:
         conn.execute(text('DELETE FROM silver.product_names'))
-    pipeline_flow.replay(engine, the_file(), date(2010, 3, 15))
+    loading.replay(engine, the_file(), date(2010, 3, 15))
     return client
 
 
 def ask_during(monkeypatch, client, action) -> dict:
     """Run action() and ask every path just before its transaction would commit."""
     during = {}
-    real = pipeline_flow.run_checks
+    real = loading.run_checks
 
     def ask_then_check(conn, *args):
         for path in PATHS:
@@ -130,7 +130,7 @@ def ask_during(monkeypatch, client, action) -> dict:
             during[path] = (response.status_code, response.json())
         real(conn, *args)
 
-    monkeypatch.setattr(pipeline_flow, 'run_checks', ask_then_check)
+    monkeypatch.setattr(loading, 'run_checks', ask_then_check)
     action()
     return during
 
@@ -140,7 +140,7 @@ def test_the_api_answers_with_committed_data_during_a_week_load(engine, loaded_m
     assert before[PATHS[0]] and before[PATHS[4]], 'the test needs rows to compare'
 
     during = ask_during(monkeypatch, loaded_march,
-                        lambda: pipeline_flow.replay(engine, the_file(), date(2010, 3, 22)))
+                        lambda: loading.replay(engine, the_file(), date(2010, 3, 22)))
 
     for path in PATHS:
         status, body = during[path]
@@ -150,7 +150,7 @@ def test_the_api_answers_with_committed_data_during_a_week_load(engine, loaded_m
 def test_the_api_answers_with_committed_data_during_a_full_reload(engine, loaded_march, monkeypatch):
     before = {path: loaded_march.get(path).json() for path in PATHS}
 
-    during = ask_during(monkeypatch, loaded_march, lambda: pipeline_flow.reload(engine, the_file(), None))
+    during = ask_during(monkeypatch, loaded_march, lambda: loading.reload(engine, the_file(), None))
 
     for path in PATHS:
         status, body = during[path]

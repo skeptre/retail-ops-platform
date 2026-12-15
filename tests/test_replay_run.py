@@ -11,8 +11,8 @@ from sqlalchemy import text
 
 from src.db import runs
 from src.errors import PipelineError
-from src.orchestrate import pipeline_flow
-from src.orchestrate.pipeline_flow import replay
+from src.orchestrate import loading
+from src.orchestrate.loading import replay
 from src.source import online_retail
 from src.validate.quality_checks import QualityGateError
 from tests.lines import SHA, W1, W2, W3, W4, W5, rows, scalar, the_file
@@ -89,7 +89,7 @@ def test_a_week_loaded_meanwhile_is_skipped_inside_the_transaction(engine, monke
                               "source_rows) VALUES ('2010-03-01', 'x', 1, 0)"))
         return [W1, W2]
 
-    monkeypatch.setattr(pipeline_flow.schedule, 'weeks_due', another_run_loaded_week_one)
+    monkeypatch.setattr(loading.schedule, 'weeks_due', another_run_loaded_week_one)
     replay(engine, the_file(), date(2010, 3, 15))
     assert loaded(engine) == [W1, W2]
     assert silver_rows(engine) == 0   # week one was not loaded again, week two is empty
