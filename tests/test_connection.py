@@ -101,3 +101,36 @@ def test_a_database_error_gives_503_without_detail(monkeypatch):
         assert 'secretpw' not in response.text
         assert '127.0.0.1' not in response.text
     connection.get_engine.cache_clear()
+
+
+def test_many_threads_asking_at_once_build_one_engine(monkeypatch):
+    """lru_cache alone lets every thread that arrives before the first answer build its own."""
+    import time
+
+    monkeypatch.setenv('DATABASE_URL', 'postgresql://u:p@localhost:1/db')
+    connection.get_engine.cache_clear()
+    built = []
+    real = connection.sqlalchemy.create_engine
+
+    def slow_create(*args, **kwargs):
+        built.append(1)
+        time.sleep(0.05)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(connection.sqlalchemy, 'create_engine', slow_create)
+    gate = threading.Barrier(80)
+    engines = []
+
+    def ask():
+        gate.wait()
+        engines.append(connection.get_engine())
+
+    threads = [threading.Thread(target=ask) for _ in range(80)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    connection.get_engine.cache_clear()
+
+    assert len(built) == 1
+    assert len({id(engine) for engine in engines}) == 1

@@ -1,5 +1,6 @@
 import os
 import sys
+import threading
 from functools import lru_cache
 
 import dotenv
@@ -59,8 +60,19 @@ def tcp_settings(platform: str = sys.platform) -> tuple:
     return connect_args, options
 
 
-@lru_cache
+# lru_cache does not stop two threads that arrive together from both building
+# an engine (80 threads made 65). The lock makes the first one build it and
+# everyone else wait for that one.
+_creation_lock = threading.Lock()
+
+
 def get_engine(statement_timeout_s: int = PIPELINE_TIMEOUT_S):
+    with _creation_lock:
+        return _build_engine(statement_timeout_s)
+
+
+@lru_cache
+def _build_engine(statement_timeout_s: int):
     """One shared engine (and so one pool) for each timeout setting.
 
     The pool holds at most 5 + 5 connections. Before this, every API request
@@ -80,3 +92,7 @@ def get_engine(statement_timeout_s: int = PIPELINE_TIMEOUT_S):
         hide_parameters=True,
         connect_args={'connect_timeout': 10, 'options': options + tcp_options, **tcp_args},
     )
+
+
+# Tests start from a clean slate with get_engine.cache_clear().
+get_engine.cache_clear = _build_engine.cache_clear
