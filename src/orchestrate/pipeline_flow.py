@@ -22,17 +22,15 @@ from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-from psycopg2.errors import LockNotAvailable, QueryCanceled
 
 from prefect import flow, get_run_logger, task
 from prefect.cache_policies import NO_CACHE
 from sqlalchemy import text
-from sqlalchemy.exc import InterfaceError, OperationalError
 
 from src.db.connection import get_engine
 from src.db.migrate import apply_schema
 from src.db.runs import loaded_source, mark_dead_runs, run_lock
-from src.errors import safe_error
+from src.errors import hide_database_errors, is_connection_error, safe_error
 from src.ingest import load_order_lines
 from src.ingest.extract import Extract, extract
 from src.source.online_retail import DEFAULT_SOURCE_URL
@@ -142,17 +140,6 @@ def reload(engine, extracted: Extract, lock=None, run_id: Optional[str] = None) 
     return stats
 
 
-def is_connection_error(error) -> bool:
-    """True for a dropped or refused connection, the only error worth a retry.
-
-    A failed quality check, an out-of-range value or a statement that ran into
-    its time limit fails the same way again, so a retry only delays the red run.
-    """
-    if not isinstance(error, (OperationalError, InterfaceError)):
-        return False
-    return not isinstance(error.orig, (QueryCanceled, LockNotAvailable))
-
-
 def _is_worth_retrying(task, task_run, state) -> bool:
     return is_connection_error(state.result(raise_on_failure=False))
 
@@ -166,7 +153,8 @@ def _is_worth_retrying(task, task_run, state) -> bool:
 )
 def task_load(engine, extracted: Extract, lock, run_id: str) -> dict:
     logger = get_run_logger()
-    stats = reload(engine, extracted, lock, run_id)
+    with hide_database_errors():
+        stats = reload(engine, extracted, lock, run_id)
     logger.info(f'Load committed: {stats}')
     return stats
 
@@ -201,30 +189,33 @@ def record_source(engine, run_id: str, extracted: Extract) -> None:
 
 @flow(name=FLOW_NAME)
 def run_pipeline(source_url: Optional[str] = None, source_file: Optional[str] = None):
-    engine = get_engine()
-    source_url = source_url or os.getenv('SOURCE_URL') or DEFAULT_SOURCE_URL
+    # Everything, including connecting, runs inside this block: a database
+    # error must reach Prefect's log and the command line only as a DatabaseError.
+    with hide_database_errors():
+        engine = get_engine()
+        source_url = source_url or os.getenv('SOURCE_URL') or DEFAULT_SOURCE_URL
 
-    with run_lock(engine) as lock:
-        apply_schema(engine)
-        run_id = str(uuid.uuid4())
+        with run_lock(engine) as lock:
+            apply_schema(engine)
+            run_id = str(uuid.uuid4())
 
-        with engine.begin() as conn:
-            mark_dead_runs(conn)
-            conn.execute(text("""
-                INSERT INTO bronze.pipeline_runs (run_id, flow_name, status)
-                VALUES (:run_id, :flow_name, 'running')
-            """), {'run_id': run_id, 'flow_name': FLOW_NAME})
+            with engine.begin() as conn:
+                mark_dead_runs(conn)
+                conn.execute(text("""
+                    INSERT INTO bronze.pipeline_runs (run_id, flow_name, status)
+                    VALUES (:run_id, :flow_name, 'running')
+                """), {'run_id': run_id, 'flow_name': FLOW_NAME})
 
-        try:
-            loaded = loaded_source(engine)
-            extracted = task_extract(source_url, source_file, loaded[0] if loaded else None)
-            record_source(engine, run_id, extracted)
-            stats = task_load(engine, extracted, lock, run_id)
-        except Exception as exc:
-            record_failure(engine, run_id, exc)
-            raise
+            try:
+                loaded = loaded_source(engine)
+                extracted = task_extract(source_url, source_file, loaded[0] if loaded else None)
+                record_source(engine, run_id, extracted)
+                stats = task_load(engine, extracted, lock, run_id)
+            except Exception as exc:
+                record_failure(engine, run_id, exc)
+                raise
 
-    return stats
+        return stats
 
 
 def main():
