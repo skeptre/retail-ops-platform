@@ -5,7 +5,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.errors import PipelineError, describe_database_error
-from src.api.routers import health as health, sales, returns, pipeline
+from src.api.routers import health as health, sales, returns, pipeline, products
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +18,7 @@ app = FastAPI(
 app.include_router(health.router, tags=['Health'])
 app.include_router(sales.router, prefix='/api/v1/sales', tags=['Sales'])
 app.include_router(returns.router, prefix='/api/v1/returns', tags=['Returns'])
+app.include_router(products.router, prefix='/api/v1/products', tags=['Products'])
 app.include_router(pipeline.router, prefix='/api/v1/pipeline', tags=['Pipeline'])
 
 

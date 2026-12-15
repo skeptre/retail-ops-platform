@@ -22,7 +22,8 @@ from src.db.runs import RUN_STATUS_SQL
 # a good run.
 RUN_SQL = f"""
 SELECT {RUN_STATUS_SQL} AS status, started_at, finished_at, source_rows, records_loaded,
-       records_quarantined, load_seconds, source_origin, source_sha256, error_message
+       records_quarantined, load_seconds, source_origin, source_sha256, mode, business_date, covered_from, covered_to, note,
+       error_message
 FROM bronze.pipeline_runs
 WHERE started_at > COALESCE(:since, NOW() - INTERVAL '1 hour')
 ORDER BY started_at DESC
@@ -53,6 +54,8 @@ def build_report(conn, since: datetime = None) -> str:
         f'| Status | **{run.status}** |',
         f'| Started | {run.started_at:%Y-%m-%d %H:%M:%S %Z} |',
     ]
+    if run.mode:
+        lines += [f'| Mode | {run.mode} |', f'| Business date | {run.business_date or "all weeks"} |']
     if run.status == 'success':
         quarantine_pct = (run.records_quarantined or 0) * 100 / max(run.source_rows or 1, 1)
         lines += [
@@ -62,6 +65,10 @@ def build_report(conn, since: datetime = None) -> str:
             f'| Load time | {run.load_seconds}s |',
             f'| Source | {run.source_origin}, sha256 `{(run.source_sha256 or "")[:12]}` |',
         ]
+        if run.covered_from:
+            lines.append(f'| Dates covered | {run.covered_from} to {run.covered_to} |')
+        if run.note:
+            lines.append(f'| Note | {run.note} |')
         totals = conn.execute(text(TOTALS_SQL)).fetchone()
         if totals and totals[0] is not None:
             lines += [

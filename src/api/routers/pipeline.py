@@ -20,6 +20,11 @@ def pipeline_runs(limit: int = Query(10, ge=1, le=100)):
             load_seconds,
             source_origin,
             source_sha256,
+            mode,
+            business_date,
+            covered_from,
+            covered_to,
+            note,
             error_message
         FROM bronze.pipeline_runs
         ORDER BY started_at DESC
