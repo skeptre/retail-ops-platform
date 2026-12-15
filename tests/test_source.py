@@ -91,6 +91,19 @@ def test_a_sheet_name_cannot_write_a_log_command_or_a_new_line(tmp_path, caplog)
     assert not any('\n' in line for line in shown), shown
 
 
+def test_a_workbook_that_unpacks_to_far_more_than_it_should_is_not_parsed(workbook_path, tmp_path, monkeypatch):
+    """An .xlsx is a zip, and a few KB of zip can hold gigabytes of XML that parsing would load into memory."""
+    bomb = tmp_path / 'bomb.xlsx'
+    bomb.write_bytes(workbook_path.read_bytes())
+    with zipfile.ZipFile(bomb, 'a', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('xl/worksheets/sheet9.xml', b'0' * 5_000_000)   # a few KB once zipped
+    monkeypatch.setattr(online_retail, 'MAX_UNPACKED_BYTES', 1_000_000)
+
+    assert len(read_workbook(workbook_path)) == 14   # the real fixture is far below the limit
+    with pytest.raises(PipelineError, match='unpacks to more than'):
+        read_workbook(bomb)
+
+
 def _serve(monkeypatch, payload: bytes):
     """Replace the network call with a canned response."""
     class FakeResponse:

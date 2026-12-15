@@ -46,6 +46,11 @@ MIN_SOURCE_ROWS = 1_000_000
 MAX_FILE_BYTES = 200 * 1024 * 1024
 DOWNLOAD_DEADLINE_S = 600
 
+# The workbook is a zip too, and parsing it loads its XML into memory. The real
+# file unpacks to 317 MB (two sheets of about 160 MB); this leaves room for
+# three times that and no more.
+MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
+
 # Normalised header (lowercase, letters and digits only) -> our column name.
 # The older "Online Retail" file uses InvoiceNo / UnitPrice / CustomerID, so
 # those spellings are accepted too.
@@ -238,6 +243,18 @@ def _drop_shared_invoices(earlier: pd.DataFrame, frame: pd.DataFrame, sheet_name
     return frame[~frame['invoice'].isin(shared)]
 
 
+def check_unpacked_size(path: Path) -> None:
+    """Refuse a workbook whose contents are far larger than the real file's, before parsing it.
+
+    The sizes come from the zip's own list. Python's zipfile will not hand out
+    more bytes than a member says it has, so the list can be trusted.
+    """
+    with zipfile.ZipFile(path) as archive:
+        total = sum(member.file_size for member in archive.infolist())
+    if total > MAX_UNPACKED_BYTES:
+        raise PipelineError(f'The workbook unpacks to more than {MAX_UNPACKED_BYTES // (1024 * 1024)} MB')
+
+
 def read_workbook(path: Path) -> pd.DataFrame:
     """Read every sheet as text and return one frame of invoice lines.
 
@@ -248,6 +265,7 @@ def read_workbook(path: Path) -> pd.DataFrame:
       so the same line always gets the same number, which gives silver a
       stable primary key.
     """
+    check_unpacked_size(path)
     sheets = pd.read_excel(path, sheet_name=None, dtype=str, engine='openpyxl')
     frames = []
 
