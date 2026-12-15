@@ -212,13 +212,13 @@ Products have one name this early. Renames start in August 2010: load up to
 | --- | --- | --- |
 | It runs twice with the same date | The second run loads nothing and succeeds with the note `nothing new to load`. A run that starts while another is working is refused (database advisory lock) | `test_replay_flow.py`, `test_flow.py`; demo step 2 |
 | It misses weeks | The next run loads every week that is over, oldest first, one transaction each | `test_replay_run.py`, `test_replay_flow.py`; demo step 3 |
-| The download is bad (a web page, a cut zip, the wrong archive) | The file is refused before anything is archived or loaded and the run is marked failed. Only the first run and `--full-reload` download, and a normal run whose archived copy has gone missing downloads once and carries on if the file has the loaded hash. With `--full-reload`, a failed download falls back to the archived copy of the loaded file. A download is stopped after 600 seconds even if bytes keep trickling in, at 200 MB, and if it is redirected from https to http. A workbook that unpacks to more than 1 GB (the real one is 317 MB) is not parsed | `test_source_check.py`, `test_download_limits.py`, `test_source.py` |
+| The download is bad (a web page, a cut zip, the wrong archive) | The file is refused before anything is archived or loaded and the run is marked failed. Only the first run and `--full-reload` download, and a normal run whose archived copy has gone missing downloads once and carries on if the file has the loaded hash. With `--full-reload`, a failed download falls back to the archived copy of the loaded file. A download is stopped when its body has taken 600 seconds, even if bytes keep trickling in, at 200 MB, if it is compressed on the way, and if it is redirected from https to http (a server that trickles its headers is held only by the 60 s wait for each read). A workbook that unpacks to more than 1 GB (the real one is 317 MB) is not parsed | `test_source_check.py`, `test_download_limits.py`, `test_source.py` |
 | The file is half there | A file with under 1,000,000 lines, or no lines in the file's first or last week, is refused before it is archived. A file cut in the middle cannot be opened: the run fails with `BadZipFile` and loads 0 lines (tried on the real file cut at 20 MB) | `test_source_check.py` |
 | One row is bad | The line stays in bronze with a reason and never reaches silver. It counts towards that week's quarantine rate, and the gate fails the week if more than 5% of its lines are quarantined | `test_week_load.py`, `test_extreme_rows.py` |
 | A week fails the gate | That week rolls back alone. Earlier weeks stay, later weeks are not loaded, the run is marked failed with the week and the check names, and the next run starts at that week again | `test_replay_run.py`, `test_replay_flow.py`; the rollback demo above |
 | The process is killed during a load | PostgreSQL rolls back the open week. Weeks already committed stay. The lock goes with the connection, so the run shows as `interrupted` in the report and the API, and the next run carries on from the first unloaded week (killed with `kill -9` on the real file) | `test_flow.py`, `test_runs.py` |
-| The source file changes | The run stops before loading: "not the one loaded". Nothing changes. A new rules version stops it the same way. The way out is `--full-reload` (add `--accept-new-source` for a new file, or pass the archived workbook with `--source-file` to rebuild the loaded file under the new rules) | `test_replay_flow.py` |
-| The database was filled by an older version | Rows but no loaded weeks: the run stops, changes nothing and says to run once with `--full-reload` | `test_replay_flow.py` |
+| The source file changes | The run stops before loading: "not the one loaded". The new file, once it has passed the file check, is saved in the archive first; the database does not change. A new rules version stops it the same way. The way out is `--full-reload` (add `--accept-new-source` for a new file, or pass the archived workbook with `--source-file` to rebuild the loaded file under the new rules) | `test_replay_flow.py` |
+| The database was filled by an older version | Two cases. The version just before the weekly replay (c4ff607) left rows but no loaded weeks: the run stops, changes nothing and says to run once with `--full-reload`. The first version of the project (made-up stores, inventory and transactions, for example eb82c5d) used other tables: the run loads normally and those tables stay, unused. To start clean, `docker compose -f docker/docker-compose.yml down -v` deletes the local database | `test_replay_flow.py` |
 | A full reload is asked for a date before the first week ends | It refuses before clearing anything, so the data stays | `test_replay_flow.py` |
 | The database is down | Down at the start: the run fails at once and nothing changes. Connection lost during a load: the load is retried once after 30 s, then the run fails. A run that cannot write its own failure stays `running` and is shown as `interrupted`. Errors show only their type and SQLSTATE, never the host or the password. The API answers 503 `Database unavailable` and `/health` answers 503 `unhealthy` | `test_flow.py`, `test_connection.py`, `test_api.py` |
 
@@ -341,7 +341,7 @@ retail-ops-platform/
 │   ├── api/             # FastAPI app and routers
 │   ├── weeks.py         # Which weeks exist, which are due, which week a line is in
 │   └── db/              # Connection, migrations, run lock and run records, run report
-├── tests/               # 312 tests
+├── tests/               # 316 tests
 └── docs/                # Azure setup guide (not switched on)
 ```
 
@@ -353,9 +353,11 @@ docker compose -f docker/docker-compose.yml exec postgres createdb -U retail ret
 TEST_DATABASE_URL=postgresql://retail:retail123@localhost:5432/retail_ops_test python -m pytest tests -q
 ```
 
-All 312 tests pass with the variable set; without it the database tests are skipped. No test can reach
-the internet (a connection to another machine fails the test), so a download is always served
-from 127.0.0.1 or faked. The integration tests load small
+All 316 tests pass with the variable set; without it the database tests are skipped. A test that
+connects to another machine fails, so a download is always served from 127.0.0.1 or faked.
+Prefect's own test server runs as a separate process, which this check cannot see, so
+`PREFECT_SERVER_ANALYTICS_ENABLED` is set to false in `tests/conftest.py` to stop it sending
+usage statistics. The integration tests load small
 workbooks shaped like the real file (a cancellation, a guest checkout, postage,
 a duplicate line, a bad quantity, the sheet overlap) through the real pipeline.
 They **replace all pipeline data** in the database they connect to, so they read
