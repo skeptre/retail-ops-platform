@@ -26,8 +26,9 @@ def run_silver(engine, **changes) -> tuple:
         conn.execute(text('TRUNCATE bronze.raw_order_lines, silver.order_lines RESTART IDENTITY'))
         conn.execute(text("""
             INSERT INTO bronze.raw_order_lines
-                (line_no, invoice, stock_code, quantity, invoice_date, price, customer_id, country)
-            VALUES ('1', :invoice, :stock_code, :quantity, :invoice_date, :price, :customer_id, :country)
+                (line_no, invoice, stock_code, quantity, invoice_date, price, customer_id, country, business_week)
+            VALUES ('1', :invoice, :stock_code, :quantity, :invoice_date, :price, :customer_id, :country,
+                    '2010-05-31')
         """), row)
         silver_order_lines.run(conn)
         reason = conn.execute(text('SELECT _quarantine_reason FROM bronze.raw_order_lines')).scalar()

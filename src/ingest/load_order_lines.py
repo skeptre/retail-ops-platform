@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 COPY_COLUMNS = [
     'source_sheet', 'line_no', 'invoice', 'stock_code', 'description',
-    'quantity', 'invoice_date', 'price', 'customer_id', 'country',
+    'quantity', 'invoice_date', 'price', 'customer_id', 'country', 'business_week',
 ]
 
 COPY_SQL = f"""
@@ -20,6 +20,8 @@ FROM STDIN WITH (FORMAT csv, NULL '')
 
 def load(conn, lines: pd.DataFrame, source_sha256: str, chunk_rows: int = 200_000) -> int:
     """Load every line with COPY, inside the caller's transaction.
+
+    The lines carry a business_week column (see replay.split_weeks).
 
     COPY streams rows over one statement, which is far faster than
     DataFrame.to_sql sending many INSERTs, and matters over the internet to

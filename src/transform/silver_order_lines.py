@@ -76,7 +76,7 @@ WHERE b._id = r._id
 INSERT_SQL = r"""
 INSERT INTO silver.order_lines (
     line_no, invoice_no, stock_code, quantity, unit_price, line_amount,
-    invoice_ts, invoice_date, customer_id, country, line_type, is_product, _bronze_id
+    invoice_ts, invoice_date, customer_id, country, line_type, is_product, description, _bronze_id
 )
 SELECT
     line_no::BIGINT,
@@ -99,6 +99,7 @@ SELECT
     -- Real products have a five-digit code, sometimes with a letter suffix
     -- (85123A). Postage, fees, samples and manual entries do not (POST, M, D).
     btrim(stock_code) ~ '^[0-9]{5}[A-Za-z]*$',
+    NULLIF(btrim(description), ''),
     _id
 FROM bronze.raw_order_lines
 WHERE NOT _is_quarantined;

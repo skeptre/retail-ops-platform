@@ -41,9 +41,9 @@ def test_an_old_database_is_upgraded(engine):
 
     applied = apply_schema(engine)
 
-    assert applied == [2]
+    assert applied == [2, 3]
     assert column_type(engine) == 'unbounded'
-    assert applied_versions(engine) == [1, 2]
+    assert applied_versions(engine) == [1, 2, 3]
     with engine.connect() as conn:
         leftover = conn.execute(text(
             'SELECT COUNT(*) FROM bronze.pipeline_runs WHERE error_message IS NOT NULL'
@@ -55,7 +55,7 @@ def test_a_second_run_applies_nothing(engine):
     make_old_database(engine)
     apply_schema(engine)
     assert apply_schema(engine) == []
-    assert applied_versions(engine) == [1, 2]
+    assert applied_versions(engine) == [1, 2, 3]
 
 
 def test_a_migration_is_applied_once_not_again(engine):

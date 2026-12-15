@@ -33,6 +33,7 @@ from src.db.runs import loaded_source, mark_dead_runs, run_lock
 from src.errors import hide_database_errors, is_connection_error, safe_error
 from src.ingest import load_order_lines
 from src.ingest.extract import Extract, extract
+from src.orchestrate import replay
 from src.source.online_retail import DEFAULT_SOURCE_URL
 from src.storage import get_store
 from src.transform import (
@@ -119,7 +120,8 @@ def reload(engine, extracted: Extract, lock=None, run_id: Optional[str] = None) 
     with engine.begin() as conn:
         for statement in CLEAR_STATEMENTS:
             conn.execute(text(statement))
-        source_rows = load_order_lines.load(conn, extracted.lines, extracted.sha256)
+        source_rows = sum(load_order_lines.load(conn, part, extracted.sha256)
+                          for part in replay.split_weeks(extracted.lines).values())
         loaded, quarantined = silver_order_lines.run(conn)
         silver_dimensions.run(conn)
         gold_daily_market_sales.run(conn)
