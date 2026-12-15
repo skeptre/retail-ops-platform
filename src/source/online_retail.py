@@ -14,9 +14,10 @@ https://doi.org/10.24432/C5CG6D (CC BY 4.0)
 import hashlib
 import logging
 import re
+import time
 import zipfile
 from datetime import date, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import httpx
 import pandas as pd
@@ -39,6 +40,11 @@ RULES_VERSION = 1
 FIRST_WEEK = date(2009, 11, 30)
 LAST_WEEK = date(2011, 12, 5)
 MIN_SOURCE_ROWS = 1_000_000
+
+# The real file is 45 MB. These limits stop a wrong or hostile link from filling
+# the disk or hanging the run.
+MAX_FILE_BYTES = 200 * 1024 * 1024
+DOWNLOAD_DEADLINE_S = 600
 
 # Normalised header (lowercase, letters and digits only) -> our column name.
 # The older "Online Retail" file uses InvoiceNo / UnitPrice / CustomerID, so
@@ -70,21 +76,36 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download_workbook(url: str, dest_dir: Path, timeout: float = 300.0) -> Path:
+def download_workbook(
+    url: str,
+    dest_dir: Path,
+    timeout: float = 60.0,
+    max_bytes: int = MAX_FILE_BYTES,
+    deadline_s: float = DOWNLOAD_DEADLINE_S,
+) -> Path:
     """Download the dataset and return the path of the .xlsx file.
 
     The UCI link serves a zip with the workbook inside. A direct .xlsx link
-    works too.
+    works too. The whole download must finish within deadline_s (httpx's own
+    timeout only limits each wait, so a slow trickle could go on for ever), and
+    neither the download nor the unpacked workbook may pass max_bytes.
     """
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     download_path = dest_dir / 'download.bin'
+    deadline = time.monotonic() + deadline_s
 
     logger.info(f'Downloading {url}')
+    received = 0
     with httpx.stream('GET', url, follow_redirects=True, timeout=timeout) as response:
         response.raise_for_status()
         with open(download_path, 'wb') as fh:
             for chunk in response.iter_bytes(chunk_size=1024 * 1024):
+                received += len(chunk)
+                if received > max_bytes:
+                    raise PipelineError(f'The download is larger than {max_bytes // (1024 * 1024)} MB')
+                if time.monotonic() > deadline:
+                    raise PipelineError(f'The download took longer than {deadline_s:.0f} seconds')
                 fh.write(chunk)
 
     # A web page, an error message or a cut zip are all answered with 200 by
@@ -94,19 +115,34 @@ def download_workbook(url: str, dest_dir: Path, timeout: float = 300.0) -> Path:
 
     workbook_path = dest_dir / WORKBOOK_NAME
     if not _is_xlsx(download_path):
-        with zipfile.ZipFile(download_path) as archive:
-            members = [m for m in archive.namelist() if m.lower().endswith('.xlsx')]
-            if not members:
-                raise PipelineError('The downloaded zip has no .xlsx file inside')
-            with archive.open(members[0]) as src, open(workbook_path, 'wb') as dst:
-                for chunk in iter(lambda: src.read(1024 * 1024), b''):
-                    dst.write(chunk)
+        _unpack_workbook(download_path, workbook_path, max_bytes)
         download_path.unlink()
     else:
         download_path.replace(workbook_path)
 
     logger.info(f'Workbook saved to {workbook_path} ({workbook_path.stat().st_size:,} bytes)')
     return workbook_path
+
+
+def _unpack_workbook(zip_path: Path, workbook_path: Path, max_bytes: int) -> None:
+    """Copy the one real .xlsx out of the zip, counting the bytes as they come out."""
+    with zipfile.ZipFile(zip_path) as archive:
+        members = [
+            m for m in archive.infolist()
+            if not m.is_dir()
+            and m.filename.lower().endswith('.xlsx')
+            and not m.filename.startswith('__MACOSX/')           # macOS resource copies
+            and not PurePosixPath(m.filename).name.startswith('._')
+        ]
+        if len(members) != 1:
+            raise PipelineError(f'The downloaded zip must hold exactly one .xlsx file, found {len(members)}')
+        unpacked = 0
+        with archive.open(members[0]) as src, open(workbook_path, 'wb') as dst:
+            for chunk in iter(lambda: src.read(1024 * 1024), b''):
+                unpacked += len(chunk)
+                if unpacked > max_bytes:
+                    raise PipelineError(f'The workbook unpacks to more than {max_bytes // (1024 * 1024)} MB')
+                dst.write(chunk)
 
 
 def _is_xlsx(path: Path) -> bool:
