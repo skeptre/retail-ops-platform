@@ -9,7 +9,7 @@ from sqlalchemy import text
 from src.api.main import app
 from src.db import connection, report
 from src.orchestrate import pipeline_flow
-from tests.lines import W1, extract_of, make_lines, rows, the_file
+from tests.lines import the_file
 
 NAMES = [
     # stock_code, name, valid_from, valid_to
