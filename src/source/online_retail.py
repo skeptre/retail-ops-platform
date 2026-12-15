@@ -92,8 +92,9 @@ def download_workbook(
 
     The UCI link serves a zip with the workbook inside. A direct .xlsx link
     works too. The whole download must finish within deadline_s (httpx's own
-    timeout only limits each wait, so a slow trickle could go on for ever), and
-    neither the download nor the unpacked workbook may pass max_bytes.
+    timeout only limits each wait, so a slow trickle could go on for ever). The
+    clock is read after every piece that arrives, however small. Neither the
+    download nor the unpacked workbook may pass max_bytes.
     """
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -107,7 +108,7 @@ def download_workbook(
         with client.stream('GET', url) as response:
             response.raise_for_status()
             with open(download_path, 'wb') as fh:
-                for chunk in response.iter_bytes(chunk_size=1024 * 1024):
+                for chunk in response.iter_bytes():
                     received += len(chunk)
                     if received > max_bytes:
                         raise PipelineError(f'The download is larger than {max_bytes // (1024 * 1024)} MB')

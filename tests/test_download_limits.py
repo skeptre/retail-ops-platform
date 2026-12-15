@@ -1,6 +1,9 @@
 """The download is bounded in time and size, and picks the one real workbook."""
 import io
+import threading
+import time
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
@@ -92,3 +95,36 @@ def test_a_redirect_from_https_to_another_https_address_is_followed(workbook_pat
     serve_redirects(monkeypatch, handler)
     result = online_retail.download_workbook('https://example.test/d.xlsx', tmp_path / 'out')
     assert len(read_workbook(result)) == 14
+
+
+class TrickleHandler(BaseHTTPRequestHandler):
+    """Promises a big file and sends it one byte every 50 ms, for at most 8 seconds."""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Length', '1000000')
+        self.end_headers()
+        try:
+            for _ in range(160):
+                self.wfile.write(b'x')
+                self.wfile.flush()
+                time.sleep(0.05)
+        except OSError:
+            pass   # the client gave up, which is what the test wants
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_server_that_trickles_bytes_cannot_hold_the_download_past_its_deadline(tmp_path):
+    server = ThreadingHTTPServer(('127.0.0.1', 0), TrickleHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        started = time.monotonic()
+        with pytest.raises(PipelineError, match='took longer than'):
+            online_retail.download_workbook(f'http://127.0.0.1:{server.server_port}/file.xlsx',
+                                            tmp_path / 'out', deadline_s=0.5)
+        assert time.monotonic() - started < 3   # not after a full megabyte, which would take 20,000 seconds
+    finally:
+        server.shutdown()
+        server.server_close()
