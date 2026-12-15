@@ -194,8 +194,9 @@ def _drop_shared_invoices(earlier: pd.DataFrame, frame: pd.DataFrame, sheet_name
     """Drop the invoices this sheet repeats from an earlier one, if the copies are identical.
 
     The sheets overlap for a few days in December 2010. In the real file the
-    shared invoices match line for line, so dropping them loses nothing. If a
-    later file differs, dropping would hide real lines, so it stops instead.
+    shared invoices hold the same lines (a few in another order), so dropping
+    them loses nothing. If a later file differs, dropping would hide real
+    lines, so it stops instead.
     """
     shared = set(earlier['invoice'].dropna()) & set(frame['invoice'].dropna())
     if not shared:
@@ -205,7 +206,7 @@ def _drop_shared_invoices(earlier: pd.DataFrame, frame: pd.DataFrame, sheet_name
         grouped = {}
         for row in data[data['invoice'].isin(shared)][COLUMNS[2:]].fillna('').itertuples(index=False):
             grouped.setdefault(row[0], []).append(row)
-        return grouped
+        return {invoice: sorted(rows) for invoice, rows in grouped.items()}   # order does not matter
 
     before, now = lines_by_invoice(earlier), lines_by_invoice(frame)
     differing = [invoice for invoice in shared if before.get(invoice) != now.get(invoice)]

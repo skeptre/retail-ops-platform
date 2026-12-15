@@ -62,3 +62,10 @@ def test_an_extra_column_stops_the_load(tmp_path):
     path = book(tmp_path / 'e.xlsx', [LINE_A], [OTHER], second_header=[*HEADER[:-1], 'Country', 'Discount'])
     with pytest.raises(PipelineError, match='Discount'):
         read_workbook(path)
+
+
+def test_the_same_lines_in_a_different_order_are_still_identical(tmp_path):
+    """In the real file 7 shared invoices list their lines in another order on the second sheet."""
+    path = book(tmp_path / 'f.xlsx', [LINE_A, LINE_B], [LINE_B, LINE_A, OTHER])
+    lines = read_workbook(path)
+    assert list(lines['stock_code']) == ['85123A', '71053', '22633']   # the first sheet's order is kept
