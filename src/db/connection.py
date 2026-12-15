@@ -1,4 +1,5 @@
 import os
+import sys
 from functools import lru_cache
 
 import dotenv
@@ -36,6 +37,28 @@ def read_database_url() -> str:
     return url
 
 
+def tcp_settings(platform: str = sys.platform) -> tuple:
+    """Keepalive settings for the client (libpq) and for the server session.
+
+    A client that vanishes (cable pulled, laptop asleep, killed VM) must not
+    keep its database session, and so its run lock, for ever. Keepalives make
+    both sides notice a dead peer within about a minute.
+
+    tcp_user_timeout does not exist on Windows. The server-side settings are
+    also skipped there, because the server may not support them, and a
+    setting it refuses would stop the connection from opening at all.
+    """
+    connect_args = {'keepalives': 1, 'keepalives_idle': 30, 'keepalives_interval': 10, 'keepalives_count': 3}
+    options = ''
+    if platform != 'win32':
+        connect_args['tcp_user_timeout'] = 60000
+        options = (
+            ' -c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10'
+            ' -c tcp_keepalives_count=3 -c tcp_user_timeout=60000'
+        )
+    return connect_args, options
+
+
 @lru_cache
 def get_engine(statement_timeout_s: int = PIPELINE_TIMEOUT_S):
     """One shared engine (and so one pool) for each timeout setting.
@@ -48,11 +71,12 @@ def get_engine(statement_timeout_s: int = PIPELINE_TIMEOUT_S):
         f'-c statement_timeout={statement_timeout_s * 1000} '
         f'-c lock_timeout={min(statement_timeout_s, 30) * 1000}'
     )
+    tcp_args, tcp_options = tcp_settings()
     return sqlalchemy.create_engine(
         read_database_url(),
         pool_size=5,
         max_overflow=5,
         pool_pre_ping=True,
         hide_parameters=True,
-        connect_args={'connect_timeout': 10, 'options': options},
+        connect_args={'connect_timeout': 10, 'options': options + tcp_options, **tcp_args},
     )

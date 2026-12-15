@@ -180,18 +180,3 @@ def test_flow_records_the_run(engine, workbook_path, tmp_path, small_data_gate, 
         """)).fetchone()
     assert tuple(run) == ('success', 14, 13, 1, 'file')
 
-
-def test_loaded_sha_is_the_last_successful_run(engine):
-    from src.orchestrate.pipeline_flow import loaded_sha
-
-    with engine.begin() as conn:
-        conn.execute(text("""
-            INSERT INTO bronze.pipeline_runs (flow_name, status, started_at, source_sha256)
-            VALUES ('t', 'success', NOW() + INTERVAL '10 hours', 'aaa111'),
-                   ('t', 'failed',  NOW() + INTERVAL '11 hours', NULL),
-                   ('t', 'running', NOW() + INTERVAL '12 hours', NULL)
-        """))
-        assert loaded_sha(conn.engine) != 'aaa111'  # not visible before commit
-    assert loaded_sha(engine) == 'aaa111'
-    with engine.begin() as conn:
-        conn.execute(text("DELETE FROM bronze.pipeline_runs WHERE flow_name = 't'"))

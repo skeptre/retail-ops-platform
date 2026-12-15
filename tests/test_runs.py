@@ -1,0 +1,227 @@
+"""Run lock, dead-run marking, safe failure records and the run report."""
+import subprocess
+import sys
+import textwrap
+import time
+
+import pytest
+from sqlalchemy import text
+
+from src.db import connection, report
+from src.db.runs import RUN_LOCK_ID, RUN_STATUS_SQL, loaded_source, run_lock
+from src.errors import PipelineError
+from src.ingest.extract import Extract
+from src.orchestrate import pipeline_flow
+from src.orchestrate.pipeline_flow import reload
+
+
+def status_of(engine, flow_name: str) -> str:
+    with engine.connect() as conn:
+        return conn.execute(text(
+            f'SELECT {RUN_STATUS_SQL} FROM bronze.pipeline_runs WHERE flow_name = :n'
+        ), {'n': flow_name}).scalar()
+
+
+@pytest.fixture(autouse=True)
+def clean_runs(engine):
+    yield
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM bronze.pipeline_runs WHERE flow_name LIKE 'rt-%'"))
+
+
+# ---- the lock ------------------------------------------------------------
+
+def test_a_second_run_is_refused(engine):
+    with run_lock(engine):
+        with pytest.raises(PipelineError, match='already in progress'):
+            with run_lock(engine):
+                pass
+    with run_lock(engine):  # free again once the first run ended
+        pass
+
+
+def test_a_lost_lock_is_noticed(engine):
+    with run_lock(engine) as lock:
+        lock.check()
+        with engine.begin() as conn:
+            conn.execute(text("""
+                SELECT pg_terminate_backend(pid) FROM pg_locks
+                WHERE locktype = 'advisory' AND objid = :id AND granted
+            """), {'id': RUN_LOCK_ID})
+        time.sleep(0.3)
+        with pytest.raises(PipelineError, match='lost'):
+            lock.check()
+
+
+def test_a_killed_run_shows_as_interrupted(engine, tmp_path):
+    """kill -9 leaves status 'running' in the table; the lock is what tells the truth."""
+    script = tmp_path / 'victim.py'
+    script.write_text(textwrap.dedent("""
+        import sys, time
+        sys.path.insert(0, '.')
+        from sqlalchemy import text
+        from src.db.connection import get_engine
+        from src.db.runs import run_lock
+        engine = get_engine()
+        with run_lock(engine):
+            with engine.begin() as conn:
+                conn.execute(text("INSERT INTO bronze.pipeline_runs (flow_name, status) VALUES ('rt-victim', 'running')"))
+            print('ready', flush=True)
+            time.sleep(60)
+    """))
+    import os
+    env = {**os.environ, 'DATABASE_URL': os.environ['TEST_DATABASE_URL']}
+    proc = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, env=env, text=True)
+    try:
+        assert proc.stdout.readline().strip() == 'ready'
+        assert status_of(engine, 'rt-victim') == 'running'
+        proc.kill()
+        proc.wait()
+        for _ in range(50):
+            if status_of(engine, 'rt-victim') == 'interrupted':
+                break
+            time.sleep(0.1)
+        assert status_of(engine, 'rt-victim') == 'interrupted'
+    finally:
+        proc.kill()
+
+
+def test_a_lost_lock_stops_the_load_before_it_commits(engine, small_data_gate):
+    import pandas as pd
+    base = {'source_sheet': 's', 'description': 'D', 'customer_id': '1', 'country': 'France',
+            'invoice_date': '2009-12-01 10:00:00', 'price': '1', 'quantity': '1'}
+    lines = pd.DataFrame([{**base, 'line_no': '1', 'invoice': '1', 'stock_code': '11111'}])
+    before = scalar(engine, 'SELECT COUNT(*) FROM bronze.raw_order_lines')
+
+    class LostLock:
+        def check(self):
+            raise PipelineError('The run lock was lost')
+
+    with pytest.raises(PipelineError, match='lost'):
+        reload(engine, Extract(lines=lines, sha256='x', origin='file'), LostLock())
+    assert scalar(engine, 'SELECT COUNT(*) FROM bronze.raw_order_lines') == before
+
+
+def scalar(engine, sql):
+    with engine.connect() as conn:
+        return conn.execute(text(sql)).scalar()
+
+
+# ---- what a run records ---------------------------------------------------
+
+def test_loaded_source_is_the_last_successful_run(engine):
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO bronze.pipeline_runs (flow_name, status, started_at, source_sha256)
+            VALUES ('rt-a', 'success', NOW() + INTERVAL '10 hours', 'aaa111'),
+                   ('rt-b', 'failed',  NOW() + INTERVAL '11 hours', 'bbb222'),
+                   ('rt-c', 'running', NOW() + INTERVAL '12 hours', NULL)
+        """))
+    assert loaded_source(engine) == ('aaa111', None)
+
+
+def run_flow(engine, workbook_path, tmp_path, monkeypatch):
+    from prefect.testing.utilities import prefect_test_harness
+
+    monkeypatch.setenv('LANDING_MODE', 'local')
+    monkeypatch.setenv('LANDING_DIR', str(tmp_path / 'landing'))
+    monkeypatch.setattr('src.orchestrate.pipeline_flow.get_engine', lambda: engine)
+    with prefect_test_harness():
+        return pipeline_flow.run_pipeline(source_file=str(workbook_path))
+
+
+def test_a_failed_run_stores_a_safe_message_the_sha_and_the_row_count(
+        engine, workbook_path, tmp_path, small_data_gate, monkeypatch):
+    monkeypatch.setenv('MIN_EXPECTED_ROWS', '1000000')
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM bronze.pipeline_runs WHERE started_at > NOW() - INTERVAL '1 hour'"))
+    with pytest.raises(ValueError, match='Quality checks failed'):
+        run_flow(engine, workbook_path, tmp_path, monkeypatch)
+    with engine.connect() as conn:
+        run = conn.execute(text("""
+            SELECT status, error_message, source_sha256, source_rows
+            FROM bronze.pipeline_runs ORDER BY started_at DESC LIMIT 1
+        """)).fetchone()
+    assert run.status == 'failed'
+    assert 'bronze_row_count_at_least_expected' in run.error_message
+    assert len(run.source_sha256) == 64
+    assert run.source_rows == 14
+
+
+def test_an_unexpected_error_stores_only_its_type(engine, workbook_path, tmp_path, small_data_gate, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError('password=secretpw host=10.0.0.4')
+
+    monkeypatch.setattr('src.orchestrate.pipeline_flow.reload', boom)
+    with pytest.raises(RuntimeError):
+        run_flow(engine, workbook_path, tmp_path, monkeypatch)
+    message = scalar(engine, 'SELECT error_message FROM bronze.pipeline_runs ORDER BY started_at DESC LIMIT 1')
+    assert message == 'RuntimeError'
+
+
+def test_failing_to_record_a_failure_does_not_hide_the_real_error():
+    class DeadEngine:
+        def begin(self):
+            raise ConnectionError('connection lost')
+
+    pipeline_flow.record_failure(DeadEngine(), 'some-run-id', ValueError('the real problem'))  # must not raise
+
+
+def test_only_connection_errors_are_retried():
+    from sqlalchemy.exc import DataError, OperationalError
+
+    import psycopg2.errors as pg
+
+    assert pipeline_flow.is_connection_error(OperationalError('s', {}, Exception('server closed')))
+    assert not pipeline_flow.is_connection_error(OperationalError('s', {}, pg.QueryCanceled()))
+    assert not pipeline_flow.is_connection_error(DataError('s', {}, Exception('out of range')))
+    assert not pipeline_flow.is_connection_error(PipelineError('bad'))
+
+
+# ---- the run report -------------------------------------------------------
+
+def test_report_does_not_show_an_old_run_as_the_current_one(engine):
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM bronze.pipeline_runs WHERE started_at > NOW() - INTERVAL '2 hours'"))
+        conn.execute(text("""
+            INSERT INTO bronze.pipeline_runs (flow_name, status, started_at, finished_at, source_rows,
+                records_loaded, records_quarantined, load_seconds, source_origin, source_sha256)
+            VALUES ('rt-old', 'success', NOW() - INTERVAL '7 days', NOW() - INTERVAL '7 days',
+                    10, 10, 0, 1, 'download', 'abc')
+        """))
+    with engine.connect() as conn:
+        out = report.build_report(conn)
+    assert 'did not start' in out
+    assert '**success**' not in out
+
+
+def test_report_shows_a_run_without_a_lock_as_interrupted(engine):
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM bronze.pipeline_runs WHERE started_at > NOW() - INTERVAL '2 hours'"))
+        conn.execute(text("INSERT INTO bronze.pipeline_runs (flow_name, status) VALUES ('rt-dead', 'running')"))
+    with engine.connect() as conn:
+        assert '**interrupted**' in report.build_report(conn)
+
+
+# ---- connection settings ---------------------------------------------------
+
+def test_keepalives_are_set_on_the_client_and_the_server_session(engine, monkeypatch):
+    monkeypatch.setenv('DATABASE_URL', __import__('os').environ['TEST_DATABASE_URL'])
+    connection.get_engine.cache_clear()
+    with connection.get_engine().connect() as conn:
+        idle = conn.execute(text('SHOW tcp_keepalives_idle')).scalar()
+    connection.get_engine.cache_clear()
+    assert idle == '30'
+
+
+def test_windows_gets_no_tcp_user_timeout():
+    args, options = connection.tcp_settings('win32')
+    assert 'tcp_user_timeout' not in args
+    assert 'tcp_user_timeout' not in options
+    assert args['keepalives'] == 1
+
+
+def test_linux_gets_tcp_user_timeout_on_both_sides():
+    args, options = connection.tcp_settings('linux')
+    assert args['tcp_user_timeout'] == 60000
+    assert '-c tcp_user_timeout=60000' in options

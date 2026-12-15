@@ -1,16 +1,17 @@
 from fastapi import APIRouter, Query
 from sqlalchemy import text
 from src.db.connection import API_TIMEOUT_S, get_engine
+from src.db.runs import RUN_STATUS_SQL
 
 router = APIRouter()
 
 @router.get('/runs')
 def pipeline_runs(limit: int = Query(10, ge=1, le=100)):
-    sql = """
+    sql = f"""
         SELECT
             run_id,
             flow_name,
-            status,
+            {RUN_STATUS_SQL} AS status,
             started_at,
             finished_at,
             source_rows,

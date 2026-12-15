@@ -22,13 +22,17 @@ from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
+from psycopg2.errors import LockNotAvailable, QueryCanceled
 
 from prefect import flow, get_run_logger, task
 from prefect.cache_policies import NO_CACHE
 from sqlalchemy import text
+from sqlalchemy.exc import InterfaceError, OperationalError
 
 from src.db.connection import get_engine
 from src.db.migrate import apply_schema
+from src.db.runs import loaded_source, mark_dead_runs, run_lock
+from src.errors import safe_error
 from src.ingest import load_order_lines
 from src.ingest.extract import Extract, extract
 from src.source.online_retail import DEFAULT_SOURCE_URL
@@ -39,7 +43,7 @@ from src.transform import (
     silver_dimensions,
     silver_order_lines,
 )
-from src.validate.quality_checks import QualityGateError, run_checks
+from src.validate.quality_checks import run_checks
 
 load_dotenv()
 
@@ -64,19 +68,6 @@ RESTART IDENTITY;
 """
 
 
-LOADED_SHA_SQL = """
-SELECT source_sha256 FROM bronze.pipeline_runs
-WHERE status = 'success' AND source_sha256 IS NOT NULL
-ORDER BY started_at DESC LIMIT 1
-"""
-
-
-def loaded_sha(engine) -> Optional[str]:
-    """The hash of the file the last successful run loaded, or None."""
-    with engine.connect() as conn:
-        return conn.execute(text(LOADED_SHA_SQL)).scalar()
-
-
 @task(retries=2, retry_delay_seconds=30, name='extract', cache_policy=NO_CACHE)
 def task_extract(source_url: str, source_file: Optional[str], loaded: Optional[str]) -> Extract:
     logger = get_run_logger()
@@ -91,8 +82,12 @@ def task_extract(source_url: str, source_file: Optional[str], loaded: Optional[s
     return result
 
 
-def reload(engine, extracted: Extract) -> dict:
-    """Replace bronze, silver and gold with the extracted lines, atomically."""
+def reload(engine, extracted: Extract, lock=None) -> dict:
+    """Replace bronze, silver and gold with the extracted lines, atomically.
+
+    lock is the run lock. It is checked just before the commit: a run that has
+    lost its lock may have a second run working beside it, so it must not commit.
+    """
     started = time.monotonic()
 
     with engine.begin() as conn:
@@ -103,6 +98,8 @@ def reload(engine, extracted: Extract) -> dict:
         gold_daily_market_sales.run(conn)
         gold_product_returns.run(conn)
         run_checks(conn)
+        if lock:
+            lock.check()
 
     return {
         'source_rows': source_rows,
@@ -112,14 +109,19 @@ def reload(engine, extracted: Extract) -> dict:
     }
 
 
-def _is_worth_retrying(task, task_run, state) -> bool:
-    """Retry a dropped connection, not a failed quality gate.
+def is_connection_error(error) -> bool:
+    """True for a dropped or refused connection, the only error worth a retry.
 
-    A network blip can succeed on a second attempt. The same file failing the
-    same checks cannot, so retrying it only delays the red build.
+    A failed quality check, an out-of-range value or a statement that ran into
+    its time limit fails the same way again, so a retry only delays the red run.
     """
-    error = state.result(raise_on_failure=False)
-    return not isinstance(error, QualityGateError)
+    if not isinstance(error, (OperationalError, InterfaceError)):
+        return False
+    return not isinstance(error.orig, (QueryCanceled, LockNotAvailable))
+
+
+def _is_worth_retrying(task, task_run, state) -> bool:
+    return is_connection_error(state.result(raise_on_failure=False))
 
 
 @task(
@@ -129,52 +131,79 @@ def _is_worth_retrying(task, task_run, state) -> bool:
     name='load-transform-validate',
     cache_policy=NO_CACHE,
 )
-def task_load(engine, extracted: Extract) -> dict:
+def task_load(engine, extracted: Extract, lock) -> dict:
     logger = get_run_logger()
-    stats = reload(engine, extracted)
+    stats = reload(engine, extracted, lock)
     logger.info(f'Load committed: {stats}')
     return stats
 
 
-@flow(name=FLOW_NAME)
-def run_pipeline(source_url: Optional[str] = None, source_file: Optional[str] = None):
-    engine = get_engine()
-    apply_schema(engine)
+def record_failure(engine, run_id: str, exc: BaseException) -> None:
+    """Write the failure on the run row. Never raises.
 
-    run_id = str(uuid.uuid4())
-    source_url = source_url or os.getenv('SOURCE_URL') or DEFAULT_SOURCE_URL
-
-    with engine.begin() as conn:
-        conn.execute(text("""
-            INSERT INTO bronze.pipeline_runs (run_id, flow_name, status)
-            VALUES (:run_id, :flow_name, 'running')
-        """), {'run_id': run_id, 'flow_name': FLOW_NAME})
-
+    If the database is the thing that failed, this write fails too. That must
+    not replace the original error, which is the one worth reading.
+    """
     try:
-        extracted = task_extract(source_url, source_file, loaded_sha(engine))
-        stats = task_load(engine, extracted)
-    except Exception as exc:
         with engine.begin() as conn:
             conn.execute(text("""
                 UPDATE bronze.pipeline_runs
                 SET status = 'failed', finished_at = NOW(), error_message = :err
                 WHERE run_id = :run_id
-            """), {'err': str(exc)[:2000], 'run_id': run_id})
-        raise
+            """), {'err': safe_error(exc)[:2000], 'run_id': run_id})
+    except Exception as write_error:
+        logging.getLogger(__name__).warning(f'Could not record the failure ({type(write_error).__name__})')
 
+
+def record_source(engine, run_id: str, extracted: Extract) -> None:
+    """Save the file's hash and size as soon as it is known, so a failed run has them."""
     with engine.begin() as conn:
         conn.execute(text("""
             UPDATE bronze.pipeline_runs
-            SET status = 'success',
-                finished_at = NOW(),
-                source_rows = :source_rows,
-                records_loaded = :records_loaded,
-                records_quarantined = :records_quarantined,
-                load_seconds = :load_seconds,
-                source_sha256 = :sha256,
-                source_origin = :origin
+            SET source_sha256 = :sha256, source_origin = :origin, source_rows = :rows
             WHERE run_id = :run_id
-        """), {**stats, 'sha256': extracted.sha256, 'origin': extracted.origin, 'run_id': run_id})
+        """), {'sha256': extracted.sha256, 'origin': extracted.origin,
+               'rows': len(extracted.lines), 'run_id': run_id})
+
+
+@flow(name=FLOW_NAME)
+def run_pipeline(source_url: Optional[str] = None, source_file: Optional[str] = None):
+    engine = get_engine()
+    source_url = source_url or os.getenv('SOURCE_URL') or DEFAULT_SOURCE_URL
+
+    with run_lock(engine) as lock:
+        apply_schema(engine)
+        run_id = str(uuid.uuid4())
+
+        with engine.begin() as conn:
+            mark_dead_runs(conn)
+            conn.execute(text("""
+                INSERT INTO bronze.pipeline_runs (run_id, flow_name, status)
+                VALUES (:run_id, :flow_name, 'running')
+            """), {'run_id': run_id, 'flow_name': FLOW_NAME})
+
+        try:
+            loaded = loaded_source(engine)
+            extracted = task_extract(source_url, source_file, loaded[0] if loaded else None)
+            record_source(engine, run_id, extracted)
+            stats = task_load(engine, extracted, lock)
+        except Exception as exc:
+            record_failure(engine, run_id, exc)
+            raise
+
+        with engine.begin() as conn:
+            conn.execute(text("""
+                UPDATE bronze.pipeline_runs
+                SET status = 'success',
+                    finished_at = NOW(),
+                    source_rows = :source_rows,
+                    records_loaded = :records_loaded,
+                    records_quarantined = :records_quarantined,
+                    load_seconds = :load_seconds,
+                    source_sha256 = :sha256,
+                    source_origin = :origin
+                WHERE run_id = :run_id
+            """), {**stats, 'sha256': extracted.sha256, 'origin': extracted.origin, 'run_id': run_id})
 
     return stats
 

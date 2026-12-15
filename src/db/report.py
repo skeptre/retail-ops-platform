@@ -8,11 +8,17 @@ numbers are visible on the run page without opening the logs.
 from sqlalchemy import text
 
 from src.db.connection import get_engine
+from src.db.runs import RUN_STATUS_SQL
 
-RUN_SQL = """
-SELECT status, started_at, finished_at, source_rows, records_loaded,
+# Only a run from the last hour can be the one that just ended. If the
+# pipeline stopped before it could record a run (for example while preparing
+# the schema), the newest row is last week's, and showing it would look like
+# a good run.
+RUN_SQL = f"""
+SELECT {RUN_STATUS_SQL} AS status, started_at, finished_at, source_rows, records_loaded,
        records_quarantined, load_seconds, source_origin, source_sha256, error_message
 FROM bronze.pipeline_runs
+WHERE started_at > NOW() - INTERVAL '1 hour'
 ORDER BY started_at DESC
 LIMIT 1
 """
@@ -27,7 +33,11 @@ FROM gold.daily_market_sales
 def build_report(conn) -> str:
     run = conn.execute(text(RUN_SQL)).fetchone()
     if run is None:
-        return '## Pipeline run\n\nNo runs recorded yet.\n'
+        return (
+            '## Pipeline run\n\n'
+            'No run was recorded in the last hour. The pipeline did not start '
+            'or stopped before it could record one: see the job log.\n'
+        )
 
     lines = [
         '## Pipeline run',

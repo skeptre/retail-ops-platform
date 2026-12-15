@@ -10,11 +10,16 @@ import os
 
 from sqlalchemy import text
 
+from src.errors import PipelineError
+
 logger = logging.getLogger(__name__)
 
 
-class QualityGateError(ValueError):
-    """An error-severity check failed. Retrying the same data cannot fix it."""
+class QualityGateError(PipelineError):
+    """An error-severity check failed. Retrying the same data cannot fix it.
+
+    The message holds only check names and counts, so it is safe to store.
+    """
 
 
 def build_checks() -> list[dict]:
