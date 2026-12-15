@@ -33,6 +33,8 @@ def run_cli(database_url: str, workbook: Path, tmp_path: Path) -> str:
 ])
 def test_the_job_log_does_not_show_where_the_database_is(label, url, workbook_path, tmp_path):
     if url is None:
+        if not os.getenv('TEST_DATABASE_URL'):
+            pytest.skip('TEST_DATABASE_URL is not set')
         real = make_url(os.environ['TEST_DATABASE_URL'])
         url = str(real.set(database='secretdb_zq_missing').render_as_string(hide_password=False))
     parts = make_url(url)
