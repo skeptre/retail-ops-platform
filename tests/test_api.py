@@ -224,3 +224,44 @@ def test_health_cannot_be_healthy_when_the_database_is_down(monkeypatch):
     connection.get_engine.cache_clear()
     assert response.status_code == 503
     assert response.json()['status'] == 'unhealthy'
+
+
+# ---- errors on the server side ---------------------------------------------
+
+@pytest.fixture
+def empty_database(other_engine, monkeypatch):
+    """A reachable PostgreSQL database that has no pipeline tables at all."""
+    monkeypatch.setenv('DATABASE_URL', str(other_engine.url.render_as_string(hide_password=False)))
+    connection.get_engine.cache_clear()
+    with other_engine.begin() as conn:
+        for schema in ('gold', 'bronze'):
+            conn.execute(text(f'DROP SCHEMA IF EXISTS {schema} CASCADE'))
+    yield
+    connection.get_engine.cache_clear()
+
+
+def test_health_without_tables_is_degraded_but_connected(empty_database):
+    response = TestClient(app).get('/health')
+    assert response.status_code == 200
+    assert response.json() == {'status': 'degraded', 'db_connected': True,
+                               'pipeline_status': 'never_run', 'last_pipeline_run': None}
+
+
+def test_a_failing_query_is_logged_with_its_type_and_sqlstate(empty_database, caplog):
+    with caplog.at_level('ERROR'):
+        response = TestClient(app, raise_server_exceptions=False).get('/api/v1/sales/daily')
+    assert response.status_code == 503
+    assert response.json() == {'detail': 'Database unavailable'}
+    assert 'UndefinedTable (SQLSTATE 42P01)' in caplog.text
+    assert 'gold.daily_market_sales' not in caplog.text
+
+
+def test_an_unreachable_database_is_logged_without_its_address(monkeypatch, caplog):
+    monkeypatch.setenv('DATABASE_URL', 'postgresql://user:pw@127.0.0.1:1/nodb')
+    connection.get_engine.cache_clear()
+    with caplog.at_level('ERROR'):
+        TestClient(app, raise_server_exceptions=False).get('/api/v1/pipeline/runs')
+        TestClient(app).get('/health')
+    connection.get_engine.cache_clear()
+    assert 'OperationalError' in caplog.text
+    assert '127.0.0.1' not in caplog.text and 'nodb' not in caplog.text

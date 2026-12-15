@@ -1,11 +1,18 @@
+import logging
+
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from src.db.connection import API_TIMEOUT_S, get_engine
 from src.db.runs import RUN_STATUS_SQL
+from src.errors import describe_database_error
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+# UndefinedTable and InvalidSchemaName: the database answers, the pipeline has not made its tables yet.
+NO_TABLES_YET = ('42P01', '3F000')
 
 # status is the run's real state: a 'running' row without the run lock is shown
 # as 'interrupted'. finished_at is NULL while a run is in progress.
@@ -27,8 +34,12 @@ def health_check():
     try:
         with get_engine(API_TIMEOUT_S).connect() as conn:
             runs = conn.execute(text(RUNS_SQL)).fetchall()
-    except Exception:
-        # The error text can hold the host, port and user, so it is not shown.
+    except Exception as exc:
+        if getattr(getattr(exc, 'orig', None), 'pgcode', None) in NO_TABLES_YET:
+            return {'status': 'degraded', 'db_connected': True,
+                    'pipeline_status': 'never_run', 'last_pipeline_run': None}
+        # The error text can hold the host, port and user, so only its type is logged.
+        logger.error(f'Health check could not read the database: {describe_database_error(exc)}')
         return JSONResponse(
             status_code=503,
             content={'status': 'unhealthy', 'db_connected': False},

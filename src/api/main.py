@@ -1,9 +1,13 @@
+import logging
+
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.errors import PipelineError
+from src.errors import PipelineError, describe_database_error
 from src.api.routers import health as health, sales, returns, pipeline
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title='Retail Ops Intelligence API',
@@ -24,6 +28,9 @@ def database_unavailable(request, exc):
     """Any database or connection-setting error becomes a plain 503.
 
     The original error can name the host, the user or the SQL, so none of it
-    is sent to the client.
+    is sent to the client. The server log gets the error type and SQLSTATE,
+    which is enough to tell "database down" from "table missing".
     """
+    detail = str(exc) if isinstance(exc, PipelineError) else describe_database_error(exc)
+    logger.error(f'Database unavailable for {request.url.path}: {detail}')
     return JSONResponse(status_code=503, content={'detail': 'Database unavailable'})
