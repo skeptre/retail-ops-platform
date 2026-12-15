@@ -31,11 +31,11 @@ from src.weeks import split_weeks, weeks_due
 logger = logging.getLogger(__name__)
 
 # TRUNCATE keeps an ACCESS EXCLUSIVE lock until commit, so every reader of a
-# truncated table would wait for the whole load. The API reads only the gold
-# tables, so those (and the small silver tables) are cleared with DELETE, which
-# lets readers keep seeing the old rows until the commit. The two big tables
-# that nobody reads while we work are truncated: it is much faster for a million
-# rows, and a rollback still brings every row back.
+# truncated table would wait for the whole load. The API reads the gold tables,
+# silver.product_names and bronze.pipeline_runs, so those (and the small silver
+# tables) are never truncated: DELETE lets readers keep seeing the old rows until
+# the commit. The two big tables that nobody reads while we work are truncated:
+# it is much faster for a million rows, and a rollback still brings every row back.
 #
 # The order is fixed. Only one run holds the run lock at a time, but a fixed
 # order keeps any future second writer from locking the same tables the other
@@ -55,8 +55,6 @@ def load_weeks(conn, by_week: dict, weeks: list, sha256: str, run_id: Optional[s
     only for the days and months these weeks touch. The quality gate runs last,
     so a failed check rolls the whole transaction back.
     """
-    if not weeks:
-        return {'source_rows': 0, 'records_loaded': 0, 'records_quarantined': 0}
     source_rows = sum(load_order_lines.load(conn, by_week[week], sha256) for week in weeks)
     loaded, quarantined = silver_order_lines.run(conn, weeks)
     silver_dimensions.run(conn)
@@ -112,6 +110,10 @@ def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Op
     if run_id and not due:
         with engine.begin() as conn:
             runs.record_success(conn, run_id, extracted, started, 'loaded')
+    if run_id:
+        # After a retry the lines of the first attempt count too, as in the run row.
+        with engine.connect() as conn:
+            stats.update(runs.run_counts(conn, run_id))
     stats['load_seconds'] = round(time.monotonic() - started, 2)
     return stats
 

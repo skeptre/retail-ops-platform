@@ -78,7 +78,7 @@ def test_the_stock_code_is_matched_without_regard_to_case(client):
 def test_an_unknown_stock_code_is_a_404(client):
     response = client.get('/api/v1/products/NOSUCH/names')
     assert response.status_code == 404
-    assert response.json() == {'detail': 'Unknown stock code'}
+    assert response.json() == {'detail': 'No name history for this stock code'}
 
 
 @pytest.mark.parametrize('code', [

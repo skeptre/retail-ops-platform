@@ -34,7 +34,7 @@ def check_business_date(business_date: date) -> None:
     """
     if business_date > LAST_BUSINESS_DATE:
         raise PipelineError(
-            f'The business date {business_date} is after {LAST_BUSINESS_DATE}, when the data ends. '
+            f'The business date {business_date} is after {LAST_BUSINESS_DATE}, and the data ends on 9 December 2011. '
             'To load every week, use --all-weeks'
         )
 

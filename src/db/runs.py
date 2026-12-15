@@ -190,6 +190,13 @@ def record_success(conn, run_id: str, extracted, started: float, verb: str) -> N
     })
 
 
+def run_counts(conn, run_id: str) -> dict:
+    """The lines the run has loaded so far, over all its attempts."""
+    totals = conn.execute(text(RUN_TOTALS_SQL), {'run_id': run_id}).fetchone()
+    return {'source_rows': totals.source_rows, 'records_loaded': totals.records_loaded,
+            'records_quarantined': totals.records_quarantined}
+
+
 def record_progress(conn, run_id: str) -> None:
     """After each week of a longer run, show how far the database has got."""
     covered_from, covered_to = conn.execute(text(COVERED_SQL)).fetchone()

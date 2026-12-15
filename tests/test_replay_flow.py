@@ -1,4 +1,4 @@
-"""The whole run: sha and rules checks, the run record, catching up, and upgrading older data.
+"""The whole run: sha and rules checks, the run record, catching up, and stopping on data from an older version.
 
 The file is the five-week file of test_replay_run (1 to 29 March 2010).
 """
@@ -119,9 +119,10 @@ def test_after_a_lost_connection_and_a_retry_the_run_counts_every_week_it_loaded
         return real(engine, extracted, business_date, run_id=run_id, lock=lock)
 
     monkeypatch.setattr(pipeline_flow, 'replay', first_attempt_stops_after_week_one)
-    run(workbook, all_weeks=True)
+    stats = run(workbook, all_weeks=True)
 
     assert len(attempts) == 2
+    assert (stats['source_rows'], stats['records_loaded']) == (7, 7)   # the same as the run row
     with setup.connect() as conn:
         counted = conn.execute(text('SELECT source_rows, records_loaded, records_quarantined, note '
                                     'FROM bronze.pipeline_runs ORDER BY started_at DESC LIMIT 1')).fetchone()

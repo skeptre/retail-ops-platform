@@ -117,7 +117,7 @@ def check_rules(loaded: Optional[tuple], mode: str) -> None:
 
 def check_same_file(loaded: Optional[tuple], extracted: Extract, accept_new_source: bool) -> None:
     """Stop if the file is not the one that is loaded, unless a full reload was told to take it."""
-    if loaded and loaded[0] and loaded[0] != extracted.sha256 and not accept_new_source:
+    if loaded and loaded[0] != extracted.sha256 and not accept_new_source:
         raise PipelineError(
             f'The source file ({extracted.sha256[:12]}) is not the one loaded ({loaded[0][:12]}). '
             'To load the new file, run with --full-reload --accept-new-source. To rebuild the loaded file '

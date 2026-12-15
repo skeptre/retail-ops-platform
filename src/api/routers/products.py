@@ -26,5 +26,5 @@ def product_names(
     with engine.connect() as conn:
         rows = conn.execute(text(NAMES_SQL), {'stock_code': stock_code.strip()}).fetchall()
     if not rows:
-        raise HTTPException(status_code=404, detail='Unknown stock code')
+        raise HTTPException(status_code=404, detail='No name history for this stock code')
     return [dict(row._mapping) for row in rows]
