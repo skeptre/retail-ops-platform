@@ -134,7 +134,7 @@ def test_a_full_reload_is_the_way_out_of_a_rules_change(setup, workbook, monkeyp
     run(workbook, business_date=date(2010, 3, 15))
     monkeypatch.setattr(online_retail, 'RULES_VERSION', online_retail.RULES_VERSION + 1)
 
-    run(None, all_weeks=True, full_reload=True)
+    run(workbook, all_weeks=True, full_reload=True)
 
     assert rows(setup, 'SELECT DISTINCT rules_version FROM bronze.loaded_weeks') == [(online_retail.RULES_VERSION,)]
     assert len(loaded(setup)) == 5

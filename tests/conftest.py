@@ -1,6 +1,9 @@
+import ipaddress
 import os
+import socket
 from datetime import date, datetime
 
+import httpx
 import pytest
 from openpyxl import Workbook
 from sqlalchemy import create_engine, text
@@ -41,6 +44,60 @@ SHEET_2010 = [
     # discount: a cancellation that is not a product
     ['C536379', 'D', 'Discount', -1, datetime(2010, 12, 1, 9, 41), 27.5, 14527, 'United Kingdom'],
 ]
+
+
+def _is_this_machine(host) -> bool:
+    """True for 127.0.0.1, ::1 and localhost."""
+    if host == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@pytest.fixture(autouse=True, scope='session')
+def no_internet():
+    """Stop every test from reaching another machine.
+
+    A test that downloads from the real server passes or fails with the state
+    of that server, and a run that really downloaded would be slow and rude.
+    Test servers on 127.0.0.1 and the database are not affected.
+
+    Two places are guarded. httpx is checked by the address in the request,
+    because behind a proxy the socket only ever connects to the proxy. Sockets
+    are checked for everything else. Each attempt is written to the list this
+    fixture returns.
+    """
+    attempts = []
+    real_connect = socket.socket.connect
+    real_send = httpx.HTTPTransport.handle_request
+
+    def connect(self, address):
+        if isinstance(address, tuple) and not _is_this_machine(address[0]):
+            attempts.append(address)
+            raise OSError('Network access is blocked in the tests')
+        return real_connect(self, address)
+
+    def send(self, request):
+        if not _is_this_machine(request.url.host):
+            attempts.append((request.url.host, request.url.port))
+            raise httpx.ConnectError('Network access is blocked in the tests')
+        return real_send(self, request)
+
+    socket.socket.connect = connect
+    httpx.HTTPTransport.handle_request = send
+    yield attempts
+    socket.socket.connect = real_connect
+    httpx.HTTPTransport.handle_request = real_send
+
+
+@pytest.fixture(autouse=True)
+def fail_if_a_test_tried_the_network(no_internet):
+    """The code under test may catch the error and carry on, so check the list as well."""
+    no_internet.clear()
+    yield
+    assert not no_internet, f'The test tried to reach {no_internet[0]}'
 
 
 @pytest.fixture
