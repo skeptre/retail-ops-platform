@@ -145,7 +145,7 @@ def run_flow(engine, workbook_path, tmp_path, monkeypatch):
 
 def test_a_failed_run_stores_a_safe_message_the_sha_and_the_row_count(
         engine, workbook_path, tmp_path, small_data_gate, monkeypatch):
-    monkeypatch.setenv('MIN_EXPECTED_ROWS', '1000000')
+    monkeypatch.setenv('MAX_QUARANTINE_PCT', '0')   # the fixture has one bad line
     with engine.begin() as conn:
         conn.execute(text("DELETE FROM bronze.pipeline_runs WHERE started_at > NOW() - INTERVAL '1 hour'"))
     with pytest.raises(ValueError, match='Quality checks failed'):
@@ -156,7 +156,7 @@ def test_a_failed_run_stores_a_safe_message_the_sha_and_the_row_count(
             FROM bronze.pipeline_runs ORDER BY started_at DESC LIMIT 1
         """)).fetchone()
     assert run.status == 'failed'
-    assert 'bronze_row_count_at_least_expected' in run.error_message
+    assert 'quarantine_rate_within_limit' in run.error_message
     assert len(run.source_sha256) == 64
     assert run.source_rows == 14
 
@@ -242,11 +242,14 @@ def test_linux_gets_tcp_user_timeout_on_both_sides():
 
 # ---- the load and its run record ------------------------------------------
 
-def tiny_extract():
+def tiny_extract(bad_line=False):
     import pandas as pd
     base = {'source_sheet': 's', 'description': 'D', 'customer_id': '1', 'country': 'France',
             'invoice_date': '2009-12-01 10:00:00', 'price': '1', 'quantity': '1'}
-    lines = pd.DataFrame([{**base, 'line_no': '1', 'invoice': '1', 'stock_code': '11111'}])
+    rows = [{**base, 'line_no': '1', 'invoice': '1', 'stock_code': '11111'}]
+    if bad_line:
+        rows.append({**base, 'line_no': '2', 'invoice': '2', 'stock_code': '11111', 'quantity': 'abc'})
+    lines = pd.DataFrame(rows)
     return Extract(lines=lines, sha256='f' * 64, origin='file')
 
 
@@ -286,9 +289,9 @@ def test_the_success_row_is_written_inside_the_load_transaction(engine, small_da
 
 def test_a_rolled_back_load_leaves_the_run_unfinished(engine, small_data_gate, monkeypatch):
     run_id = insert_running_row(engine)
-    monkeypatch.setenv('MIN_EXPECTED_ROWS', '1000000')
+    monkeypatch.setenv('MAX_QUARANTINE_PCT', '0')
     with pytest.raises(PipelineError):
-        reload(engine, tiny_extract(), run_id=run_id)
+        reload(engine, tiny_extract(bad_line=True), run_id=run_id)
     with engine.connect() as conn:
         status = conn.execute(text('SELECT status FROM bronze.pipeline_runs WHERE run_id = :r'), {'r': run_id}).scalar()
     assert status == 'running'  # the flow records the failure; the load wrote nothing

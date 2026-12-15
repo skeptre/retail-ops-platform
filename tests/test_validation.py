@@ -34,10 +34,8 @@ def test_min_value_fails_on_null():
 
 
 def test_thresholds_come_from_the_environment(monkeypatch):
-    monkeypatch.setenv('MIN_EXPECTED_ROWS', '42')
     monkeypatch.setenv('MAX_QUARANTINE_PCT', '2.5')
     checks = {c['name']: c for c in build_checks()}
-    assert checks['bronze_row_count_at_least_expected']['min_value'] == 42
     assert checks['quarantine_rate_within_limit']['max_value'] == 2.5
 
 

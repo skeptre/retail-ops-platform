@@ -70,26 +70,12 @@ WHERE e.sold IS NULL OR g.units_sold IS NULL
 
 
 def build_checks() -> list[dict]:
-    # A truncated download would still parse, so a row-count floor guards
-    # against loading half a file. The real file has about 1.04M lines after
-    # the sheet overlap is removed.
-    min_rows = int(os.getenv('MIN_EXPECTED_ROWS', '900000'))
+    # A file that is too short is refused before it is archived (see
+    # online_retail.check_source), so there is no row-count floor here.
     max_quarantine_pct = float(os.getenv('MAX_QUARANTINE_PCT', '5'))
     max_cancellation_pct = float(os.getenv('MAX_CANCELLATION_PCT', '5'))
 
     return [
-        {
-            'name': 'bronze_row_count_at_least_expected',
-            'sql': 'SELECT COUNT(*) FROM bronze.raw_order_lines',
-            'min_value': min_rows,
-            'severity': 'error',
-        },
-        {
-            'name': 'silver_order_lines_not_empty',
-            'sql': 'SELECT COUNT(*) FROM silver.order_lines',
-            'min_value': 1,
-            'severity': 'error',
-        },
         {
             'name': 'quarantine_rate_within_limit',
             'sql': """
@@ -99,18 +85,6 @@ def build_checks() -> list[dict]:
                 FROM bronze.raw_order_lines
             """,
             'max_value': max_quarantine_pct,
-            'severity': 'error',
-        },
-        {
-            'name': 'gold_revenue_matches_silver',
-            'sql': """
-                SELECT ABS(
-                    (SELECT COALESCE(SUM(net_revenue), 0) FROM gold.daily_market_sales)
-                  - (SELECT COALESCE(SUM(line_amount), 0) FROM silver.order_lines
-                     WHERE is_product AND line_type IN ('sale', 'cancellation'))
-                )
-            """,
-            'max_value': 0.01,
             'severity': 'error',
         },
         {

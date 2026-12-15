@@ -65,5 +65,8 @@ def test_a_wrong_product_returns_value_is_caught(engine, loaded, sql):
 
 def test_the_checks_that_could_never_fail_are_gone():
     names = {check['name'] for check in build_checks()}
-    assert not names & {'every_bronze_row_accounted_for', 'sales_have_positive_quantity', 'no_future_invoices'}
+    assert not names & {'every_bronze_row_accounted_for', 'sales_have_positive_quantity', 'no_future_invoices',
+                      # the source check now guards the file size; the daily check covers revenue
+                      'bronze_row_count_at_least_expected', 'silver_order_lines_not_empty',
+                      'gold_revenue_matches_silver'}
     assert {'daily_sales_match_silver', 'product_returns_match_silver'} <= names

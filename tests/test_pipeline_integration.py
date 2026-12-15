@@ -152,11 +152,12 @@ def test_product_returns_numbers(engine, loaded):
 def test_failed_quality_gate_keeps_the_previous_load(engine, extracted, loaded, monkeypatch):
     before = counts(engine)
 
-    monkeypatch.setenv('MIN_EXPECTED_ROWS', '1000000')
-    with pytest.raises(ValueError, match='bronze_row_count_at_least_expected'):
-        reload(engine, extracted.__class__(lines=extracted.lines.head(3), sha256='x', origin='file'))
+    # the fixture has one bad line, so a limit of 0% quarantined fails the gate
+    monkeypatch.setenv('MAX_QUARANTINE_PCT', '0')
+    with pytest.raises(ValueError, match='quarantine_rate_within_limit'):
+        reload(engine, extracted.__class__(lines=extracted.lines, sha256='x', origin='file'))
 
-    # the half-size load was rolled back, the good one is still there
+    # the failed load was rolled back, the good one is still there
     assert counts(engine) == before
 
 

@@ -114,7 +114,6 @@ def small_data_gate(monkeypatch):
     """
     from src.source import online_retail
 
-    monkeypatch.setenv('MIN_EXPECTED_ROWS', '1')
     monkeypatch.setenv('MAX_QUARANTINE_PCT', '50')
     monkeypatch.setattr(online_retail, 'MIN_SOURCE_ROWS', 1)
     monkeypatch.setattr(online_retail, 'FIRST_WEEK', date(2009, 11, 30))
