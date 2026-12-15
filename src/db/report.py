@@ -3,8 +3,14 @@
 The weekly workflow appends this to the GitHub Actions job summary, so the
 numbers are visible on the run page without opening the logs.
 
-    python -m src.db.report
+    python -m src.db.report [--since 2026-12-15T05:30:00+00:00]
+
+Without --since only a run from the last hour counts. The workflow can pass
+the time it started the pipeline, so an earlier run is never shown as this one.
 """
+import argparse
+from datetime import datetime, timezone
+
 from sqlalchemy import text
 
 from src.db.connection import get_engine
@@ -18,7 +24,7 @@ RUN_SQL = f"""
 SELECT {RUN_STATUS_SQL} AS status, started_at, finished_at, source_rows, records_loaded,
        records_quarantined, load_seconds, source_origin, source_sha256, error_message
 FROM bronze.pipeline_runs
-WHERE started_at > NOW() - INTERVAL '1 hour'
+WHERE started_at > COALESCE(:since, NOW() - INTERVAL '1 hour')
 ORDER BY started_at DESC
 LIMIT 1
 """
@@ -30,12 +36,12 @@ FROM gold.daily_market_sales
 """
 
 
-def build_report(conn) -> str:
-    run = conn.execute(text(RUN_SQL)).fetchone()
+def build_report(conn, since: datetime = None) -> str:
+    run = conn.execute(text(RUN_SQL), {'since': since}).fetchone()
     if run is None:
         return (
             '## Pipeline run\n\n'
-            'No run was recorded in the last hour. The pipeline did not start '
+            f'No run was recorded {"since " + since.isoformat() if since else "in the last hour"}. The pipeline did not start '
             'or stopped before it could record one: see the job log.\n'
         )
 
@@ -76,9 +82,21 @@ def build_report(conn) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description='Print a Markdown summary of the latest pipeline run.')
+    parser.add_argument('--since', type=_iso_time, help='Only a run that started after this ISO time counts')
+    return parser.parse_args(argv)
+
+
+def _iso_time(text_value: str) -> datetime:
+    when = datetime.fromisoformat(text_value)
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
 def main():
+    args = parse_args()
     with get_engine().connect() as conn:
-        print(build_report(conn))
+        print(build_report(conn, args.since))
 
 
 if __name__ == '__main__':

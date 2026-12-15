@@ -292,3 +292,29 @@ def test_a_rolled_back_load_leaves_the_run_unfinished(engine, small_data_gate, m
     with engine.connect() as conn:
         status = conn.execute(text('SELECT status FROM bronze.pipeline_runs WHERE run_id = :r'), {'r': run_id}).scalar()
     assert status == 'running'  # the flow records the failure; the load wrote nothing
+
+
+def test_report_since_chooses_which_runs_count(engine):
+    from datetime import datetime, timedelta, timezone
+
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM bronze.pipeline_runs WHERE started_at > NOW() - INTERVAL '10 hours'"))
+        conn.execute(text("""
+            INSERT INTO bronze.pipeline_runs (flow_name, status, started_at, finished_at, source_rows,
+                records_loaded, records_quarantined, load_seconds, source_origin, source_sha256)
+            VALUES ('rt-three-hours', 'success', NOW() - INTERVAL '3 hours', NOW() - INTERVAL '3 hours',
+                    10, 10, 0, 1, 'download', 'abc')
+        """))
+    now = datetime.now(timezone.utc)
+    with engine.connect() as conn:
+        assert 'did not start' in report.build_report(conn)                           # default: last hour
+        assert '**success**' in report.build_report(conn, since=now - timedelta(hours=4))
+        assert 'did not start' in report.build_report(conn, since=now - timedelta(hours=2))
+
+
+def test_report_command_line_takes_since():
+    args = report.parse_args(['--since', '2026-12-15T05:30:00+00:00'])
+    assert args.since.isoformat() == '2026-12-15T05:30:00+00:00'
+    assert report.parse_args([]).since is None
+    naive = report.parse_args(['--since', '2026-12-15T05:30:00'])
+    assert naive.since.utcoffset().total_seconds() == 0   # no zone means UTC
