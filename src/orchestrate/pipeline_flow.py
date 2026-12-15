@@ -246,6 +246,13 @@ def reload(engine, extracted: Extract, business_date: Optional[date] = None, run
 
     by_week = schedule.split_weeks(extracted.lines)
     weeks = schedule.weeks_due(business_date, [])
+    if not weeks:
+        # Clearing the tables and loading nothing would empty the database
+        # and still report success.
+        raise PipelineError(
+            f'A full reload with business date {business_date} would load nothing, because no week has ended '
+            'before it. Choose a later --business-date or use --all-weeks'
+        )
     with engine.begin() as conn:
         for statement in CLEAR_STATEMENTS:
             conn.execute(text(statement))

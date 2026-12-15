@@ -151,6 +151,17 @@ def test_a_full_reload_of_a_new_source_needs_to_be_told(setup, workbook, tmp_pat
     assert scalar(setup, 'SELECT COUNT(*) FROM bronze.raw_order_lines') == 8
 
 
+def test_a_full_reload_with_no_week_due_refuses_and_keeps_every_row(setup, workbook):
+    run(workbook, all_weeks=True)
+    before = counts(setup)
+
+    with pytest.raises(PipelineError, match='no week has ended'):
+        run(workbook, business_date=date(2010, 3, 1), full_reload=True)
+
+    assert counts(setup) == before
+    assert last_run(setup).status == 'failed'
+
+
 def test_accept_new_source_means_nothing_without_a_full_reload(setup, workbook, tmp_path):
     run(workbook, business_date=date(2010, 3, 15))
     with pytest.raises(PipelineError, match='not the one loaded'):
