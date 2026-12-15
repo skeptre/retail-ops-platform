@@ -24,6 +24,8 @@ def make_old_database(engine):
     """Put the test database back to how it looked before V002 existed."""
     apply_schema(engine)
     with engine.begin() as conn:
+        # an earlier test may have stored a rate the old column cannot hold
+        conn.execute(text('DELETE FROM gold.product_returns'))
         conn.execute(text('ALTER TABLE gold.product_returns ALTER COLUMN return_rate TYPE NUMERIC(7,2)'))
         conn.execute(text('DROP TABLE IF EXISTS bronze.schema_migrations'))
         conn.execute(text("""

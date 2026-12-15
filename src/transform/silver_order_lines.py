@@ -4,15 +4,16 @@ Two decisions live here.
 
 1. What is bad data (quarantined, kept in bronze with a reason, never in silver):
    a missing invoice or stock code, a quantity or price that is not a number,
-   a zero quantity, a date that cannot be read or lies in the future, a
-   customer id that is not a number, a missing country.
+   a zero quantity, a quantity, price or customer id too big for its silver
+   column, a date that cannot be read (shape or calendar, e.g. 30 February) or
+   lies in the future, a customer id that is not a number, a missing country.
 
 2. What is a real business event (kept in silver and labelled with line_type):
-   - cancellation: the invoice number starts with C
-   - adjustment:   not a cancellation, and the quantity is negative (stock
-                   written off), the price is negative (bad-debt entries) or
-                   the invoice number is not all digits
-   - sale:         everything else
+   - sale:         an all-digit invoice with a quantity and a price above zero
+   - cancellation: the invoice number starts with C, the quantity is negative
+                   and the price is above zero
+   - adjustment:   everything else: stock written off, bad-debt entries, free
+                   lines, a C invoice that does not look like a return
 
 Cancellations are returns, not errors, so they must not count towards the
 quarantine rate.
@@ -23,9 +24,15 @@ from sqlalchemy import text
 
 logger = logging.getLogger(__name__)
 
+# Largest values silver can hold. 1,000,000 x 1,000,000 is still below the
+# 10^12 limit of line_amount NUMERIC(14,2), and a customer id must fit INT.
+MAX_QUANTITY = 1_000_000
+MAX_PRICE = 1_000_000
+MAX_CUSTOMER_ID = 2_147_483_647
+
 # CASE checks its branches in order and stops at the first match, so the
 # casts in later branches only run on values the earlier branches proved safe.
-QUARANTINE_SQL = r"""
+QUARANTINE_SQL = rf"""
 UPDATE bronze.raw_order_lines b
 SET _is_quarantined = TRUE,
     _quarantine_reason = r.reason
@@ -37,14 +44,17 @@ FROM (
             WHEN line_no IS NULL OR line_no !~ '^[0-9]+$'            THEN 'missing line number'
             WHEN quantity IS NULL OR quantity !~ '^-?[0-9]+(\.0+)?$' THEN 'quantity is not a whole number'
             WHEN quantity::NUMERIC = 0                               THEN 'zero quantity'
+            WHEN ABS(quantity::NUMERIC) > {MAX_QUANTITY}             THEN 'quantity out of range'
             WHEN price IS NULL OR price !~ '^-?[0-9]+(\.[0-9]+)?$'   THEN 'price is not a number'
+            WHEN ABS(price::NUMERIC) >= {MAX_PRICE}                  THEN 'price out of range'
             WHEN invoice_date IS NULL
-              OR invoice_date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?$'
-                                                                     THEN 'invoice date cannot be read'
+              OR invoice_date !~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}[ T][0-9]{{2}}:[0-9]{{2}}(:[0-9]{{2}}(\.[0-9]+)?)?$'
+              OR NOT pg_input_is_valid(invoice_date, 'timestamp')    THEN 'invoice date cannot be read'
             WHEN invoice_date::TIMESTAMP > (NOW() AT TIME ZONE 'Europe/London')
                                                                      THEN 'invoice date is in the future'
             WHEN customer_id IS NOT NULL AND customer_id !~ '^[0-9]+(\.0+)?$'
                                                                      THEN 'customer id is not a number'
+            WHEN customer_id::NUMERIC > {MAX_CUSTOMER_ID}            THEN 'customer id out of range'
             WHEN country IS NULL OR btrim(country) = ''              THEN 'missing country'
         END AS reason
     FROM bronze.raw_order_lines
@@ -70,11 +80,11 @@ SELECT
     customer_id::NUMERIC::INT,
     btrim(country),
     CASE
-        WHEN btrim(invoice) ~* '^C'           THEN 'cancellation'
-        WHEN quantity::NUMERIC < 0
-          OR price::NUMERIC < 0
-          OR btrim(invoice) !~ '^[0-9]+$'     THEN 'adjustment'
-        ELSE 'sale'
+        WHEN btrim(invoice) ~ '^[0-9]+$'
+         AND quantity::NUMERIC > 0 AND price::NUMERIC > 0    THEN 'sale'
+        WHEN btrim(invoice) ~* '^C'
+         AND quantity::NUMERIC < 0 AND price::NUMERIC > 0    THEN 'cancellation'
+        ELSE 'adjustment'
     END,
     -- Real products have a five-digit code, sometimes with a letter suffix
     -- (85123A). Postage, fees, samples and manual entries do not (POST, M, D).
