@@ -4,12 +4,19 @@ Only product lines count. Postage, fees and manual entries are left out, and
 so are adjustments. A cancellation has a negative quantity, so its
 line_amount is negative: returns_value shows it as a positive number and
 net_revenue = gross_revenue - returns_value.
+
+A week load rebuilds only the days of its weeks: delete that slice, insert
+that slice again from silver.
 """
 import logging
 
 from sqlalchemy import text
 
+from src.orchestrate.replay import day_range
+
 logger = logging.getLogger(__name__)
+
+DELETE_SQL = 'DELETE FROM gold.daily_market_sales WHERE report_date >= :day_from AND report_date < :day_to'
 
 SQL = """
 INSERT INTO gold.daily_market_sales (
@@ -32,11 +39,15 @@ SELECT
 FROM silver.order_lines
 WHERE is_product
   AND line_type IN ('sale', 'cancellation')
+  AND invoice_date >= :day_from AND invoice_date < :day_to
 GROUP BY invoice_date, country;
 """
 
 
-def run(conn) -> int:
-    rows = conn.execute(text(SQL)).rowcount
+def run(conn, weeks) -> int:
+    day_from, day_to = day_range(weeks)
+    params = {'day_from': day_from, 'day_to': day_to}
+    conn.execute(text(DELETE_SQL), params)
+    rows = conn.execute(text(SQL), params).rowcount
     logger.info(f'Gold daily market sales: {rows:,} rows')
     return rows

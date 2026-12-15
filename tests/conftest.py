@@ -118,3 +118,18 @@ def small_data_gate(monkeypatch):
     monkeypatch.setattr(online_retail, 'MIN_SOURCE_ROWS', 1)
     monkeypatch.setattr(online_retail, 'FIRST_WEEK', date(2009, 11, 30))
     monkeypatch.setattr(online_retail, 'LAST_WEEK', date(2010, 11, 29))
+
+
+@pytest.fixture
+def empty_pipeline(engine):
+    """Every pipeline table empty, so a test starts from a database that has never loaded."""
+    with engine.begin() as conn:
+        conn.execute(text('DELETE FROM gold.daily_market_sales'))
+        conn.execute(text('DELETE FROM gold.product_returns'))
+        conn.execute(text('DELETE FROM silver.product_names'))
+        conn.execute(text('DELETE FROM silver.markets'))
+        conn.execute(text('DELETE FROM silver.products'))
+        conn.execute(text('DELETE FROM bronze.loaded_weeks'))
+        conn.execute(text('DELETE FROM bronze.pipeline_runs'))
+        conn.execute(text('TRUNCATE silver.order_lines, bronze.raw_order_lines RESTART IDENTITY'))
+    return engine

@@ -1,3 +1,5 @@
+from datetime import date
+
 from src.validate.quality_checks import build_checks, evaluate
 
 
@@ -35,11 +37,11 @@ def test_min_value_fails_on_null():
 
 def test_thresholds_come_from_the_environment(monkeypatch):
     monkeypatch.setenv('MAX_QUARANTINE_PCT', '2.5')
-    checks = {c['name']: c for c in build_checks()}
+    checks = {c['name']: c for c in build_checks([date(2010, 3, 1)], 10)}
     assert checks['quarantine_rate_within_limit']['max_value'] == 2.5
 
 
 def test_every_check_has_a_rule_and_a_severity():
-    for check in build_checks():
+    for check in build_checks([date(2010, 3, 1)], 10):
         assert check['severity'] in ('error', 'warning')
         assert any(k in check for k in ('expected_value', 'max_value', 'min_value'))

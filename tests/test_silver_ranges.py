@@ -3,6 +3,8 @@
 Each case puts one bronze row in front of silver_order_lines.run and rolls
 back afterwards, so nothing here changes the test database for other tests.
 """
+from datetime import date, timedelta
+
 import pandas as pd
 import pytest
 from sqlalchemy import text
@@ -21,6 +23,11 @@ GOOD = {
 def run_silver(engine, **changes) -> tuple:
     """Run one row through silver. Returns (quarantine reason, line_type)."""
     row = {**GOOD, **changes}
+    try:
+        day = date.fromisoformat(row['invoice_date'][:10])
+    except ValueError:
+        day = date(2010, 6, 1)   # an unreadable date: any week will do, the date is quarantined first
+    monday = day - timedelta(days=day.weekday())
     with engine.connect() as conn:
         trans = conn.begin()
         conn.execute(text('TRUNCATE bronze.raw_order_lines, silver.order_lines RESTART IDENTITY'))
@@ -28,9 +35,9 @@ def run_silver(engine, **changes) -> tuple:
             INSERT INTO bronze.raw_order_lines
                 (line_no, invoice, stock_code, quantity, invoice_date, price, customer_id, country, business_week)
             VALUES ('1', :invoice, :stock_code, :quantity, :invoice_date, :price, :customer_id, :country,
-                    '2010-05-31')
-        """), row)
-        silver_order_lines.run(conn)
+                    :monday)
+        """), {**row, 'monday': monday})
+        silver_order_lines.run(conn, [monday])
         reason = conn.execute(text('SELECT _quarantine_reason FROM bronze.raw_order_lines')).scalar()
         line_type = conn.execute(text('SELECT line_type FROM silver.order_lines')).scalar()
         trans.rollback()

@@ -34,6 +34,7 @@ from src.errors import hide_database_errors, is_connection_error, safe_error
 from src.ingest import load_order_lines
 from src.ingest.extract import Extract, extract
 from src.orchestrate import replay
+from src.source import online_retail
 from src.source.online_retail import DEFAULT_SOURCE_URL
 from src.storage import get_store
 from src.transform import (
@@ -41,6 +42,7 @@ from src.transform import (
     gold_product_returns,
     silver_dimensions,
     silver_order_lines,
+    silver_product_names,
 )
 from src.validate.quality_checks import run_checks
 
@@ -66,8 +68,7 @@ FLOW_NAME = 'retail-ops-pipeline'
 CLEAR_STATEMENTS = [
     'DELETE FROM gold.daily_market_sales',
     'DELETE FROM gold.product_returns',
-    'DELETE FROM silver.markets',
-    'DELETE FROM silver.products',
+    'DELETE FROM bronze.loaded_weeks',
     'TRUNCATE TABLE silver.order_lines, bronze.raw_order_lines RESTART IDENTITY',
 ]
 
@@ -100,6 +101,29 @@ def task_extract(source_url: str, source_file: Optional[str], loaded: Optional[s
     return result
 
 
+def load_weeks(conn, by_week: dict, weeks: list, sha256: str, run_id: Optional[str] = None) -> dict:
+    """Add the given weeks to bronze, silver and gold, inside the caller's transaction.
+
+    Silver and the small tables are rebuilt from what bronze now holds, gold
+    only for the days and months these weeks touch. The quality gate runs last,
+    so a failed check rolls the whole transaction back.
+    """
+    source_rows = sum(load_order_lines.load(conn, by_week[week], sha256) for week in weeks)
+    loaded, quarantined = silver_order_lines.run(conn, weeks)
+    silver_dimensions.run(conn)
+    silver_product_names.run(conn)
+    gold_daily_market_sales.run(conn, weeks)
+    gold_product_returns.run(conn, weeks)
+    run_checks(conn, weeks, source_rows)
+    for week in weeks:
+        conn.execute(text("""
+            INSERT INTO bronze.loaded_weeks (week_start, source_sha256, rules_version, source_rows, run_id)
+            VALUES (:week, :sha256, :rules, :rows, :run_id)
+        """), {'week': week, 'sha256': sha256, 'rules': online_retail.RULES_VERSION,
+               'rows': len(by_week[week]), 'run_id': run_id})
+    return {'source_rows': source_rows, 'records_loaded': loaded, 'records_quarantined': quarantined}
+
+
 def reload(engine, extracted: Extract, lock=None, run_id: Optional[str] = None) -> dict:
     """Replace bronze, silver and gold with the extracted lines, atomically.
 
@@ -120,19 +144,9 @@ def reload(engine, extracted: Extract, lock=None, run_id: Optional[str] = None) 
     with engine.begin() as conn:
         for statement in CLEAR_STATEMENTS:
             conn.execute(text(statement))
-        source_rows = sum(load_order_lines.load(conn, part, extracted.sha256)
-                          for part in replay.split_weeks(extracted.lines).values())
-        loaded, quarantined = silver_order_lines.run(conn)
-        silver_dimensions.run(conn)
-        gold_daily_market_sales.run(conn)
-        gold_product_returns.run(conn)
-        run_checks(conn)
-        stats = {
-            'source_rows': source_rows,
-            'records_loaded': loaded,
-            'records_quarantined': quarantined,
-            'load_seconds': round(time.monotonic() - started, 2),
-        }
+        by_week = replay.split_weeks(extracted.lines)
+        stats = load_weeks(conn, by_week, list(by_week), extracted.sha256, run_id)
+        stats['load_seconds'] = round(time.monotonic() - started, 2)
         if run_id:
             conn.execute(text(SUCCESS_SQL), {**stats, 'sha256': extracted.sha256, 'origin': extracted.origin,
                                              'run_id': run_id})

@@ -44,12 +44,12 @@ def test_the_api_answers_with_old_data_during_an_uncommitted_reload(engine, extr
     during = {}
     real_run_checks = pipeline_flow.run_checks
 
-    def ask_the_api_then_check(conn):
+    def ask_the_api_then_check(conn, *args):
         # The reload is complete here, but not committed.
         for path in PATHS:
             response = client.get(path)
             during[path] = (response.status_code, response.json())
-        real_run_checks(conn)
+        real_run_checks(conn, *args)
 
     monkeypatch.setattr(pipeline_flow, 'run_checks', ask_the_api_then_check)
     reload(engine, extracted)

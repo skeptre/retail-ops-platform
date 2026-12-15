@@ -1,9 +1,13 @@
 """Quality gate.
 
-The checks run inside the load transaction, after bronze, silver and gold are
-rebuilt. If an error-severity check fails, run_checks raises, the transaction
-rolls back, and the database keeps the last good load. A bad file can never
-replace good data.
+The checks run inside the load transaction, after the weeks being loaded have
+been added to bronze, silver and gold. If an error-severity check fails,
+run_checks raises, the transaction rolls back, and the database keeps what it
+had. A bad week can never replace good data.
+
+Rate checks look at each loaded week on its own and judge the worst one, so a
+bad week cannot hide among good ones. The gold checks look only at the days and
+months those weeks touch.
 """
 import logging
 import os
@@ -11,6 +15,7 @@ import os
 from sqlalchemy import text
 
 from src.errors import PipelineError
+from src.orchestrate.replay import day_range, month_range
 
 logger = logging.getLogger(__name__)
 
@@ -33,11 +38,13 @@ WITH expected AS (
            SUM(CASE WHEN line_type = 'sale' THEN quantity ELSE 0 END)             AS units
     FROM silver.order_lines
     WHERE is_product AND line_type IN ('sale', 'cancellation')
+      AND invoice_date >= :day_from AND invoice_date < :day_to
     GROUP BY invoice_date, country
 )
 SELECT COUNT(*)
 FROM expected e
-FULL JOIN gold.daily_market_sales g USING (report_date, country)
+FULL JOIN (SELECT * FROM gold.daily_market_sales WHERE report_date >= :day_from AND report_date < :day_to) g
+     USING (report_date, country)
 WHERE e.gross IS NULL OR g.gross_revenue IS NULL
    OR g.gross_revenue  <> e.gross
    OR g.returns_value  <> e.returned
@@ -56,11 +63,13 @@ WITH expected AS (
            -SUM(CASE WHEN line_type = 'cancellation' THEN quantity END)           AS returned_or_null
     FROM silver.order_lines
     WHERE is_product AND line_type IN ('sale', 'cancellation')
+      AND invoice_date >= :month_from AND invoice_date < :month_to
     GROUP BY 1, stock_code
 )
 SELECT COUNT(*)
 FROM expected e
-FULL JOIN gold.product_returns g USING (report_month, stock_code)
+FULL JOIN (SELECT * FROM gold.product_returns WHERE report_month >= :month_from AND report_month < :month_to) g
+     USING (report_month, stock_code)
 WHERE e.sold IS NULL OR g.units_sold IS NULL
    OR g.units_sold      <> e.sold
    OR g.units_returned  <> e.returned
@@ -69,22 +78,47 @@ WHERE e.sold IS NULL OR g.units_sold IS NULL
 """
 
 
-def build_checks() -> list[dict]:
+def build_checks(weeks, source_rows: int) -> list[dict]:
+    """The checks for a load of these weeks, which held source_rows lines in the file."""
     # A file that is too short is refused before it is archived (see
     # online_retail.check_source), so there is no row-count floor here.
     max_quarantine_pct = float(os.getenv('MAX_QUARANTINE_PCT', '5'))
     max_cancellation_pct = float(os.getenv('MAX_CANCELLATION_PCT', '5'))
 
-    return [
+    day_from, day_to = day_range(weeks)
+    month_from, month_to = month_range(weeks)
+    params = {
+        'weeks': list(weeks), 'day_from': day_from, 'day_to': day_to,
+        'month_from': month_from, 'month_to': month_to,
+    }
+
+    checks = [
         {
+            # The worst week counts, not the average of all of them.
             'name': 'quarantine_rate_within_limit',
             'sql': """
-                SELECT ROUND(
-                    COUNT(*) FILTER (WHERE _is_quarantined) * 100.0 / NULLIF(COUNT(*), 0), 2
-                )
-                FROM bronze.raw_order_lines
+                SELECT MAX(rate) FROM (
+                    SELECT ROUND(COUNT(*) FILTER (WHERE _is_quarantined) * 100.0 / COUNT(*), 2) AS rate
+                    FROM bronze.raw_order_lines
+                    WHERE business_week = ANY(CAST(:weeks AS DATE[]))
+                    GROUP BY business_week
+                ) per_week
             """,
             'max_value': max_quarantine_pct,
+            'severity': 'error',
+        },
+        {
+            # Every line of the loaded weeks is either in silver or quarantined.
+            'name': 'source_rows_equal_silver_plus_quarantined',
+            'sql': """
+                SELECT
+                    (SELECT COUNT(*) FROM bronze.raw_order_lines b
+                     JOIN silver.order_lines s ON s._bronze_id = b._id
+                     WHERE b.business_week = ANY(CAST(:weeks AS DATE[])))
+                  + (SELECT COUNT(*) FROM bronze.raw_order_lines
+                     WHERE _is_quarantined AND business_week = ANY(CAST(:weeks AS DATE[])))
+            """,
+            'expected_value': source_rows,
             'severity': 'error',
         },
         {
@@ -105,10 +139,12 @@ def build_checks() -> list[dict]:
         {
             'name': 'cancellation_rate_within_limit',
             'sql': """
-                SELECT ROUND(
-                    COUNT(*) FILTER (WHERE line_type = 'cancellation') * 100.0 / NULLIF(COUNT(*), 0), 2
-                )
-                FROM silver.order_lines
+                SELECT MAX(rate) FROM (
+                    SELECT ROUND(COUNT(*) FILTER (WHERE line_type = 'cancellation') * 100.0 / COUNT(*), 2) AS rate
+                    FROM silver.order_lines
+                    WHERE invoice_date >= :day_from AND invoice_date < :day_to
+                    GROUP BY DATE_TRUNC('week', invoice_date)
+                ) per_week
             """,
             'max_value': max_cancellation_pct,
             'severity': 'warning',
@@ -120,6 +156,9 @@ def build_checks() -> list[dict]:
             'severity': 'warning',
         },
     ]
+    for check in checks:
+        check['params'] = params
+    return checks
 
 
 def evaluate(check: dict, result) -> bool:
@@ -133,13 +172,13 @@ def evaluate(check: dict, result) -> bool:
     return True
 
 
-def run_checks(conn) -> None:
-    checks = build_checks()
+def run_checks(conn, weeks, source_rows: int) -> None:
+    checks = build_checks(weeks, source_rows)
     logger.info(f'Running {len(checks)} quality checks')
     failures = []
 
     for check in checks:
-        result = conn.execute(text(check['sql'])).scalar()
+        result = conn.execute(text(check['sql']), check['params']).scalar()
         if evaluate(check, result):
             logger.info(f'PASS | {check["name"]} | result: {result}')
         else:

@@ -6,8 +6,9 @@ Two decisions live here.
    a missing invoice or stock code, an invoice, stock code or country that
    is too long, a quantity or price that is not a number,
    a zero quantity, a quantity, price or customer id too big for its silver
-   column, a date that cannot be read (shape or calendar, e.g. 30 February) or
-   lies in the future, a customer id that is not a number, a missing country.
+   column, a date that cannot be read (shape or calendar, e.g. 30 February),
+   lies in the future or lies outside the business week the line was loaded
+   in, a customer id that is not a number, a missing country.
 
 2. What is a real business event (kept in silver and labelled with line_type):
    - sale:         an all-digit invoice with a quantity and a price above zero
@@ -62,12 +63,15 @@ FROM (
               OR NOT pg_input_is_valid(invoice_date, 'timestamp')    THEN 'invoice date cannot be read'
             WHEN invoice_date::TIMESTAMP > (NOW() AT TIME ZONE 'Europe/London')
                                                                      THEN 'invoice date is in the future'
+            WHEN invoice_date::TIMESTAMP::DATE NOT BETWEEN business_week AND business_week + 6
+                                                                     THEN 'invoice date is outside its week'
             WHEN customer_id IS NOT NULL AND customer_id !~ '^[0-9]+(\.0+)?$'
                                                                      THEN 'customer id is not a number'
             WHEN customer_id::NUMERIC > {MAX_CUSTOMER_ID}            THEN 'customer id out of range'
             WHEN country IS NULL OR btrim(country) = ''              THEN 'missing country'
         END AS reason
     FROM bronze.raw_order_lines
+    WHERE business_week = ANY(CAST(:weeks AS DATE[]))
 ) r
 WHERE b._id = r._id
   AND r.reason IS NOT NULL;
@@ -102,13 +106,18 @@ SELECT
     NULLIF(btrim(description), ''),
     _id
 FROM bronze.raw_order_lines
-WHERE NOT _is_quarantined;
+WHERE NOT _is_quarantined
+  AND business_week = ANY(CAST(:weeks AS DATE[]));
 """
 
 
-def run(conn) -> tuple[int, int]:
-    """Returns (rows inserted into silver, rows quarantined)."""
-    quarantined = conn.execute(text(QUARANTINE_SQL)).rowcount
-    inserted = conn.execute(text(INSERT_SQL)).rowcount
+def run(conn, weeks) -> tuple[int, int]:
+    """Quarantine and type the bronze rows of the given weeks.
+
+    Returns (rows inserted into silver, rows quarantined).
+    """
+    params = {'weeks': list(weeks)}
+    quarantined = conn.execute(text(QUARANTINE_SQL), params).rowcount
+    inserted = conn.execute(text(INSERT_SQL), params).rowcount
     logger.info(f'Silver order lines: {inserted:,} inserted, {quarantined:,} quarantined')
     return inserted, quarantined

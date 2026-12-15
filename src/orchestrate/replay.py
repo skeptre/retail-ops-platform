@@ -62,3 +62,21 @@ def split_weeks(lines: pd.DataFrame) -> dict:
     if sum(len(part) for part in groups.values()) != len(lines):
         raise PipelineError('The weeks do not add up to the rows of the file')
     return {week: groups.get(week.isoformat(), tagged.iloc[0:0]) for week in weeks}
+
+
+def day_range(weeks) -> tuple:
+    """(first day, day after the last day) of the given weeks, for half-open date filters."""
+    return min(weeks), max(weeks) + timedelta(days=7)
+
+
+def month_range(weeks) -> tuple:
+    """(first of the first month, first of the month after the last) that the weeks touch.
+
+    A week can cross a month end, so both of its months count. Monthly gold
+    is rebuilt for every month in this range.
+    """
+    first_day, after_last_day = day_range(weeks)
+    last_day = after_last_day - timedelta(days=1)
+    last_month = last_day.replace(day=1)
+    next_month = (last_month + timedelta(days=32)).replace(day=1)
+    return first_day.replace(day=1), next_month
