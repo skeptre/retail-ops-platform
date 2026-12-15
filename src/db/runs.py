@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 # Any number will do, as long as every run of this code uses the same one.
 RUN_LOCK_ID = 7_300_002
 
+# pg_locks lists the locks of the whole server, and the lock id is the same in
+# every database. Only a lock taken in THIS database is ours.
+THIS_DATABASE = "database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+
 # A status column that says 'running' is only true while the lock is held.
 # Without the lock the run was killed, so it is shown as 'interrupted'.
 RUN_STATUS_SQL = f"""
@@ -25,6 +29,7 @@ CASE
     WHEN status = 'running' AND NOT EXISTS (
         SELECT 1 FROM pg_locks
         WHERE locktype = 'advisory' AND classid = 0 AND objid = {RUN_LOCK_ID} AND granted
+          AND {THIS_DATABASE}
     ) THEN 'interrupted'
     ELSE status
 END
@@ -34,7 +39,7 @@ HOLDS_LOCK_SQL = f"""
 SELECT EXISTS (
     SELECT 1 FROM pg_locks
     WHERE locktype = 'advisory' AND classid = 0 AND objid = {RUN_LOCK_ID}
-      AND pid = pg_backend_pid() AND granted
+      AND pid = pg_backend_pid() AND granted AND {THIS_DATABASE}
 )
 """
 

@@ -22,6 +22,30 @@ def status_of(engine, flow_name: str) -> str:
         ), {'n': flow_name}).scalar()
 
 
+@pytest.fixture
+def other_engine(engine):
+    """A second, empty database on the same server (advisory locks are per database)."""
+    import os
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
+
+    url = make_url(os.environ['TEST_DATABASE_URL'])
+    name = f'{url.database}_other'
+    admin = create_engine(url.set(database='postgres'), isolation_level='AUTOCOMMIT')
+    try:
+        with admin.connect() as conn:
+            exists = conn.execute(text('SELECT 1 FROM pg_database WHERE datname = :n'), {'n': name}).scalar()
+            if not exists:
+                conn.execute(text(f'CREATE DATABASE {name}'))
+    except Exception as exc:
+        pytest.skip(f'cannot create a second database: {type(exc).__name__}')
+    other = create_engine(url.set(database=name))
+    yield other
+    other.dispose()
+    admin.dispose()
+
+
 @pytest.fixture(autouse=True)
 def clean_runs(engine):
     yield
@@ -47,10 +71,23 @@ def test_a_lost_lock_is_noticed(engine):
             conn.execute(text("""
                 SELECT pg_terminate_backend(pid) FROM pg_locks
                 WHERE locktype = 'advisory' AND objid = :id AND granted
+                  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
             """), {'id': RUN_LOCK_ID})
         time.sleep(0.3)
         with pytest.raises(PipelineError, match='lost'):
             lock.check()
+
+
+def test_a_run_in_another_database_does_not_count(engine, other_engine):
+    """The lock id is the same in every database, but a lock there is not our lock."""
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO bronze.pipeline_runs (flow_name, status) VALUES ('rt-dead', 'running')"))
+    with run_lock(other_engine) as other:
+        assert status_of(engine, 'rt-dead') == 'interrupted'
+        with run_lock(engine) as mine:
+            mine.check()
+            assert status_of(engine, 'rt-dead') == 'running'
+        other.check()
 
 
 def test_a_killed_run_shows_as_interrupted(engine, tmp_path):
