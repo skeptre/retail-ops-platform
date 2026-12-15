@@ -100,6 +100,17 @@ PROGRESS_SQL = """
 UPDATE bronze.pipeline_runs SET covered_from = :covered_from, covered_to = :covered_to WHERE run_id = :run_id
 """
 
+# What the run has loaded so far: the weeks recorded under its id, and their lines.
+RUN_TOTALS_SQL = """
+SELECT (SELECT COUNT(*) FROM bronze.loaded_weeks WHERE run_id = :run_id) AS weeks_loaded,
+       COUNT(*) AS source_rows,
+       COUNT(*) FILTER (WHERE NOT b._is_quarantined) AS records_loaded,
+       COUNT(*) FILTER (WHERE b._is_quarantined) AS records_quarantined
+FROM bronze.raw_order_lines b
+JOIN bronze.loaded_weeks w ON w.week_start = b.business_week
+WHERE w.run_id = :run_id
+"""
+
 # The days the database holds: the first loaded Monday to the last loaded Sunday.
 COVERED_SQL = 'SELECT MIN(week_start), MAX(week_start) + 6 FROM bronze.loaded_weeks'
 
@@ -158,15 +169,22 @@ def _run_note(conn, weeks_loaded: int, verb: str) -> str:
     return f'{note}; replay complete' if done else note
 
 
-def _record_success(conn, run_id: str, extracted: Extract, stats: dict, verb: str, started: float) -> None:
-    """Write the success row. Called inside the transaction of the run's last load."""
+def _record_success(conn, run_id: str, extracted: Extract, started: float, verb: str) -> None:
+    """Write the success row. Called inside the transaction of the run's last load.
+
+    The counts come from the weeks recorded under this run id, not from the
+    last attempt, so a run that was retried after a lost connection still
+    counts the weeks its first attempt committed.
+    """
+    totals = conn.execute(text(RUN_TOTALS_SQL), {'run_id': run_id}).fetchone()
     covered_from, covered_to = conn.execute(text(COVERED_SQL)).fetchone()
-    stats['load_seconds'] = round(time.monotonic() - started, 2)
     conn.execute(text(SUCCESS_SQL), {
-        **{key: stats[key] for key in ('source_rows', 'records_loaded', 'records_quarantined', 'load_seconds')},
+        'source_rows': totals.source_rows, 'records_loaded': totals.records_loaded,
+        'records_quarantined': totals.records_quarantined,
+        'load_seconds': round(time.monotonic() - started, 2),
         'sha256': extracted.sha256, 'origin': extracted.origin, 'run_id': run_id,
         'covered_from': covered_from, 'covered_to': covered_to,
-        'note': _run_note(conn, stats['weeks_loaded'], verb),
+        'note': _run_note(conn, totals.weeks_loaded, verb),
     })
 
 
@@ -191,7 +209,7 @@ def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Op
     started = time.monotonic()
     by_week = schedule.split_weeks(extracted.lines)
     due = schedule.weeks_due(business_date, _loaded_weeks(engine))
-    stats = {'source_rows': 0, 'records_loaded': 0, 'records_quarantined': 0, 'weeks_loaded': 0}
+    stats = {'source_rows': 0, 'records_loaded': 0, 'records_quarantined': 0}
 
     for position, week in enumerate(due):
         if lock:
@@ -204,9 +222,8 @@ def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Op
                 week_stats = load_weeks(conn, by_week, [week], extracted.sha256, run_id)
                 for key, value in week_stats.items():
                     stats[key] += value
-                stats['weeks_loaded'] += 1
             if run_id and position == len(due) - 1:
-                _record_success(conn, run_id, extracted, stats, 'loaded', started)
+                _record_success(conn, run_id, extracted, started, 'loaded')
             elif run_id:
                 _record_progress(conn, run_id)
             if lock:
@@ -215,7 +232,7 @@ def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Op
 
     if run_id and not due:
         with engine.begin() as conn:
-            _record_success(conn, run_id, extracted, stats, 'loaded', started)
+            _record_success(conn, run_id, extracted, started, 'loaded')
     stats['load_seconds'] = round(time.monotonic() - started, 2)
     return stats
 
@@ -256,9 +273,8 @@ def reload(engine, extracted: Extract, business_date: Optional[date], run_id: Op
         for statement in CLEAR_STATEMENTS:
             conn.execute(text(statement))
         stats = load_weeks(conn, by_week, weeks, extracted.sha256, run_id)
-        stats['weeks_loaded'] = len(weeks)
         if run_id:
-            _record_success(conn, run_id, extracted, stats, 'reloaded', started)
+            _record_success(conn, run_id, extracted, started, 'reloaded')
         if lock:
             lock.check()
 

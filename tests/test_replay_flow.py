@@ -7,6 +7,7 @@ from datetime import date
 import pytest
 from prefect.testing.utilities import prefect_test_harness
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from src.errors import PipelineError
 from src.orchestrate import pipeline_flow
@@ -96,6 +97,33 @@ def test_a_failing_week_fails_the_run_and_keeps_the_earlier_weeks(setup, tmp_pat
     assert (status.status, status.covered_from, status.covered_to) == ('failed', W1, date(2010, 3, 14))
     assert 'quarantine_rate_within_limit' in status.error_message
     assert loaded(setup) == [W1, W2]
+
+
+def test_after_a_lost_connection_and_a_retry_the_run_counts_every_week_it_loaded(setup, workbook, monkeypatch):
+    real = pipeline_flow.replay
+    attempts = []
+
+    class ConnectionDropsAfterOneWeek:
+        checks = 0
+
+        def check(self):   # two checks for each week: before it, and just before its commit
+            ConnectionDropsAfterOneWeek.checks += 1
+            if ConnectionDropsAfterOneWeek.checks == 3:
+                raise OperationalError('SELECT 1', {}, Exception('server closed the connection unexpectedly'))
+
+    def first_attempt_stops_after_week_one(engine, extracted, business_date, run_id=None, lock=None):
+        attempts.append(1)
+        lock = ConnectionDropsAfterOneWeek() if len(attempts) == 1 else lock
+        return real(engine, extracted, business_date, run_id=run_id, lock=lock)
+
+    monkeypatch.setattr(pipeline_flow, 'replay', first_attempt_stops_after_week_one)
+    run(workbook, all_weeks=True)
+
+    assert len(attempts) == 2
+    with setup.connect() as conn:
+        counted = conn.execute(text('SELECT source_rows, records_loaded, records_quarantined, note '
+                                    'FROM bronze.pipeline_runs ORDER BY started_at DESC LIMIT 1')).fetchone()
+    assert tuple(counted) == (7, 7, 0, 'loaded 5 weeks; replay complete')
 
 
 # ---- the file and the rules must match what is loaded ----------------------
