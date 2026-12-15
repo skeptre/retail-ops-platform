@@ -1,5 +1,4 @@
 """Silver keeps the description of each line, because product names are built from it."""
-from datetime import date
 
 import pytest
 from sqlalchemy import text
