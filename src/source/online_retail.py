@@ -15,15 +15,30 @@ import hashlib
 import logging
 import re
 import zipfile
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
 import pandas as pd
 
+from src.errors import PipelineError
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_SOURCE_URL = 'https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip'
 WORKBOOK_NAME = 'online_retail_II.xlsx'
+
+# Raise this number whenever read_workbook or a transform changes what it
+# produces. The parsed Parquet copy is stored under it, so an old copy made by
+# the old rules is never used again.
+RULES_VERSION = 1
+
+# The real file starts on Tue 1 Dec 2009 and ends on Fri 9 Dec 2011. These are
+# the Mondays of those two weeks. They are fixed on purpose: a file that does
+# not reach both of them is cut, whatever its own dates say.
+FIRST_WEEK = date(2009, 11, 30)
+LAST_WEEK = date(2011, 12, 5)
+MIN_SOURCE_ROWS = 1_000_000
 
 # Normalised header (lowercase, letters and digits only) -> our column name.
 # The older "Online Retail" file uses InvoiceNo / UnitPrice / CustomerID, so
@@ -72,12 +87,17 @@ def download_workbook(url: str, dest_dir: Path, timeout: float = 300.0) -> Path:
             for chunk in response.iter_bytes(chunk_size=1024 * 1024):
                 fh.write(chunk)
 
+    # A web page, an error message or a cut zip are all answered with 200 by
+    # some servers. A real zip or xlsx file always passes this test.
+    if not zipfile.is_zipfile(download_path):
+        raise PipelineError('The download is not a zip or Excel file (a web page or a cut file?)')
+
     workbook_path = dest_dir / WORKBOOK_NAME
-    if zipfile.is_zipfile(download_path) and not _is_xlsx(download_path):
+    if not _is_xlsx(download_path):
         with zipfile.ZipFile(download_path) as archive:
             members = [m for m in archive.namelist() if m.lower().endswith('.xlsx')]
             if not members:
-                raise ValueError(f'No .xlsx file inside the archive from {url}')
+                raise PipelineError('The downloaded zip has no .xlsx file inside')
             with archive.open(members[0]) as src, open(workbook_path, 'wb') as dst:
                 for chunk in iter(lambda: src.read(1024 * 1024), b''):
                     dst.write(chunk)
@@ -96,6 +116,24 @@ def _is_xlsx(path: Path) -> bool:
             return 'xl/workbook.xml' in archive.namelist()
     except zipfile.BadZipFile:
         return False
+
+
+def check_source(lines: pd.DataFrame) -> None:
+    """Refuse a file that is cut short, before anything is archived or loaded.
+
+    A cut file can still be a valid workbook with 900,000 good rows, so the
+    row count alone is not enough: the dates must also reach the first and the
+    last week of the real file. A few wrong years inside the file do not matter.
+    """
+    if len(lines) < MIN_SOURCE_ROWS:
+        raise PipelineError(f'The source has {len(lines):,} rows, expected at least {MIN_SOURCE_ROWS:,}')
+
+    # ISO dates sort like text, so the first ten characters can be compared as they are.
+    days = lines['invoice_date'].str[:10]
+    for name, monday in (('first', FIRST_WEEK), ('last', LAST_WEEK)):
+        sunday = monday + timedelta(days=6)
+        if not days.between(monday.isoformat(), sunday.isoformat()).any():
+            raise PipelineError(f'The source has no lines in its {name} week (from {monday})')
 
 
 def _normalise_header(name: str) -> str:

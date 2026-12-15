@@ -64,13 +64,28 @@ RESTART IDENTITY;
 """
 
 
+LOADED_SHA_SQL = """
+SELECT source_sha256 FROM bronze.pipeline_runs
+WHERE status = 'success' AND source_sha256 IS NOT NULL
+ORDER BY started_at DESC LIMIT 1
+"""
+
+
+def loaded_sha(engine) -> Optional[str]:
+    """The hash of the file the last successful run loaded, or None."""
+    with engine.connect() as conn:
+        return conn.execute(text(LOADED_SHA_SQL)).scalar()
+
+
 @task(retries=2, retry_delay_seconds=30, name='extract', cache_policy=NO_CACHE)
-def task_extract(source_url: str, source_file: Optional[str]) -> Extract:
+def task_extract(source_url: str, source_file: Optional[str], loaded: Optional[str]) -> Extract:
     logger = get_run_logger()
     result = extract(
         get_store(),
         source_url=source_url,
         source_file=Path(source_file) if source_file else None,
+        loaded_sha=loaded,
+        refresh=True,  # every run is still a full reload, so it looks for a new file
     )
     logger.info(f'Extracted {len(result.lines):,} lines from {result.origin}')
     return result
@@ -136,7 +151,7 @@ def run_pipeline(source_url: Optional[str] = None, source_file: Optional[str] = 
         """), {'run_id': run_id, 'flow_name': FLOW_NAME})
 
     try:
-        extracted = task_extract(source_url, source_file)
+        extracted = task_extract(source_url, source_file, loaded_sha(engine))
         stats = task_load(engine, extracted)
     except Exception as exc:
         with engine.begin() as conn:

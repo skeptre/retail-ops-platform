@@ -1,5 +1,5 @@
 import os
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 from openpyxl import Workbook
@@ -86,6 +86,15 @@ def engine():
 
 @pytest.fixture
 def small_data_gate(monkeypatch):
-    """The fixture workbook has 14 lines, far below the production floor."""
+    """The fixture workbook has 14 lines, far below the production floor.
+
+    It also covers 1 Dec 2009 to 1 Dec 2010, not the real file's two years, so
+    the source check is told to expect exactly that range.
+    """
+    from src.source import online_retail
+
     monkeypatch.setenv('MIN_EXPECTED_ROWS', '1')
     monkeypatch.setenv('MAX_QUARANTINE_PCT', '50')
+    monkeypatch.setattr(online_retail, 'MIN_SOURCE_ROWS', 1)
+    monkeypatch.setattr(online_retail, 'FIRST_WEEK', date(2009, 11, 30))
+    monkeypatch.setattr(online_retail, 'LAST_WEEK', date(2010, 11, 29))
