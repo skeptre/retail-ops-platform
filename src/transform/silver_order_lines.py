@@ -3,7 +3,8 @@
 Two decisions live here.
 
 1. What is bad data (quarantined, kept in bronze with a reason, never in silver):
-   a missing invoice or stock code, a quantity or price that is not a number,
+   a missing invoice or stock code, an invoice, stock code or country that
+   is too long, a quantity or price that is not a number,
    a zero quantity, a quantity, price or customer id too big for its silver
    column, a date that cannot be read (shape or calendar, e.g. 30 February) or
    lies in the future, a customer id that is not a number, a missing country.
@@ -30,6 +31,12 @@ MAX_QUANTITY = 1_000_000
 MAX_PRICE = 1_000_000
 MAX_CUSTOMER_ID = 2_147_483_647
 
+# Real codes are a few characters. A very long value can break an index, so
+# anything past these limits is bad data.
+MAX_INVOICE_LENGTH = 20
+MAX_STOCK_CODE_LENGTH = 20
+MAX_COUNTRY_LENGTH = 60
+
 # CASE checks its branches in order and stops at the first match, so the
 # casts in later branches only run on values the earlier branches proved safe.
 QUARANTINE_SQL = rf"""
@@ -41,6 +48,9 @@ FROM (
         CASE
             WHEN invoice IS NULL OR btrim(invoice) = ''              THEN 'missing invoice'
             WHEN stock_code IS NULL OR btrim(stock_code) = ''        THEN 'missing stock code'
+            WHEN length(btrim(invoice)) > {MAX_INVOICE_LENGTH}       THEN 'invoice number too long'
+            WHEN length(btrim(stock_code)) > {MAX_STOCK_CODE_LENGTH} THEN 'stock code too long'
+            WHEN length(btrim(country)) > {MAX_COUNTRY_LENGTH}       THEN 'country too long'
             WHEN line_no IS NULL OR line_no !~ '^[0-9]+$'            THEN 'missing line number'
             WHEN quantity IS NULL OR quantity !~ '^-?[0-9]+(\.0+)?$' THEN 'quantity is not a whole number'
             WHEN quantity::NUMERIC = 0                               THEN 'zero quantity'

@@ -6,7 +6,7 @@ from src.db.migrate import apply_schema
 def column_type(engine) -> str:
     with engine.connect() as conn:
         return conn.execute(text("""
-            SELECT numeric_precision || ',' || numeric_scale
+            SELECT COALESCE(numeric_precision || ',' || numeric_scale, 'unbounded')
             FROM information_schema.columns
             WHERE table_schema = 'gold' AND table_name = 'product_returns'
               AND column_name = 'return_rate'
@@ -26,6 +26,7 @@ def make_old_database(engine):
     with engine.begin() as conn:
         # an earlier test may have stored a rate the old column cannot hold
         conn.execute(text('DELETE FROM gold.product_returns'))
+        conn.execute(text('DELETE FROM gold.daily_market_sales'))
         conn.execute(text('ALTER TABLE gold.product_returns ALTER COLUMN return_rate TYPE NUMERIC(7,2)'))
         conn.execute(text('DROP TABLE IF EXISTS bronze.schema_migrations'))
         conn.execute(text("""
@@ -41,7 +42,7 @@ def test_an_old_database_is_upgraded(engine):
     applied = apply_schema(engine)
 
     assert applied == [2]
-    assert column_type(engine) == '14,2'
+    assert column_type(engine) == 'unbounded'
     assert applied_versions(engine) == [1, 2]
     with engine.connect() as conn:
         leftover = conn.execute(text(
