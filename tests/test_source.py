@@ -1,5 +1,8 @@
 import zipfile
 
+import pytest
+
+from src.errors import PipelineError
 from src.source import online_retail
 from src.source.online_retail import read_workbook
 
@@ -80,3 +83,27 @@ def _serve(monkeypatch, payload: bytes):
             return False
 
     monkeypatch.setattr(online_retail.httpx, 'stream', lambda *a, **k: FakeResponse())
+
+
+def test_a_sheet_name_cannot_write_a_log_command_or_a_new_line(tmp_path, caplog):
+    """The sheet name comes from the file, so it is shown quoted, with its special characters escaped."""
+    from openpyxl import Workbook
+    from tests.conftest import HEADER, SHEET_2009
+
+    name = 'Year\n## <b>bold'
+    book = Workbook()
+    sheet = book.active
+    sheet.title = name
+    sheet.append(HEADER)
+    sheet.append(SHEET_2009[0])
+    wrong = book.create_sheet('Year 2')
+    wrong.append(['Invoice', 'Surprise'])
+    book.save(tmp_path / 'odd.xlsx')
+
+    caplog.set_level('INFO')
+    with pytest.raises(PipelineError) as caught:
+        read_workbook(tmp_path / 'odd.xlsx')
+
+    shown = [record.getMessage() for record in caplog.records] + [str(caught.value)]
+    assert any(repr(name) in line for line in shown), shown
+    assert not any('\n' in line for line in shown), shown

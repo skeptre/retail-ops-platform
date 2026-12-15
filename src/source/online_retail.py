@@ -184,7 +184,7 @@ def _clean_sheet(sheet_name: str, frame: pd.DataFrame) -> pd.DataFrame:
     unexpected = [str(c) for c in frame.columns if c not in expected]
     if missing or unexpected:
         raise PipelineError(
-            f'Sheet "{sheet_name}" does not have the expected columns: '
+            f'Sheet {sheet_name!r} does not have the expected columns: '
             f'missing {missing or "none"}, unexpected {unexpected or "none"}'
         )
     return frame[expected].dropna(how='all').copy()
@@ -214,9 +214,9 @@ def _drop_shared_invoices(earlier: pd.DataFrame, frame: pd.DataFrame, sheet_name
         raise PipelineError(
             f'{len(shared):,} invoices appear on two sheets and {len(differing):,} of them differ: '
             f'{sum(len(v) for v in before.values()):,} lines on the earlier sheets, '
-            f'{sum(len(v) for v in now.values()):,} lines on "{sheet_name}"'
+            f'{sum(len(v) for v in now.values()):,} lines on {sheet_name!r}'
         )
-    logger.info(f'Sheet "{sheet_name}": dropped {sum(len(v) for v in now.values()):,} lines '
+    logger.info(f'Sheet {sheet_name!r}: dropped {sum(len(v) for v in now.values()):,} lines '
                 f'of {len(shared):,} invoices that are identical on an earlier sheet')
     return frame[~frame['invoice'].isin(shared)]
 
@@ -241,7 +241,7 @@ def read_workbook(path: Path) -> pd.DataFrame:
 
         frame.insert(0, 'source_sheet', sheet_name)
         frames.append(frame)
-        logger.info(f'Sheet "{sheet_name}": {len(frame):,} rows kept')
+        logger.info(f'Sheet {sheet_name!r}: {len(frame):,} rows kept')
 
     lines = pd.concat(frames, ignore_index=True)
     lines.insert(1, 'line_no', (lines.index + 1).astype(str))
