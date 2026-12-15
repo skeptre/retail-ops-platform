@@ -93,8 +93,10 @@ def download_workbook(
     The UCI link serves a zip with the workbook inside. A direct .xlsx link
     works too. The whole download must finish within deadline_s (httpx's own
     timeout only limits each wait, so a slow trickle could go on for ever). The
-    clock is read after every piece that arrives, however small. Neither the
-    download nor the unpacked workbook may pass max_bytes.
+    clock is read after every piece of the body that arrives, however small,
+    and the body is read as sent (a compressed response is refused). A server
+    that trickles its headers is held only by httpx's timeout for each wait.
+    Neither the download nor the unpacked workbook may pass max_bytes.
     """
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -105,10 +107,12 @@ def download_workbook(
     received = 0
     hooks = {'request': [_refuse_http_after_https(url)]}
     with httpx.Client(follow_redirects=True, timeout=timeout, event_hooks=hooks) as client:
-        with client.stream('GET', url) as response:
+        with client.stream('GET', url, headers={'Accept-Encoding': 'identity'}) as response:
             response.raise_for_status()
+            if response.headers.get('content-encoding', 'identity').lower() != 'identity':
+                raise PipelineError('The download is compressed on the way, which is not allowed')
             with open(download_path, 'wb') as fh:
-                for chunk in response.iter_bytes():
+                for chunk in response.iter_raw():
                     received += len(chunk)
                     if received > max_bytes:
                         raise PipelineError(f'The download is larger than {max_bytes // (1024 * 1024)} MB')

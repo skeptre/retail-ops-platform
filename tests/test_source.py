@@ -107,10 +107,12 @@ def test_a_workbook_that_unpacks_to_far_more_than_it_should_is_not_parsed(workbo
 def _serve(monkeypatch, payload: bytes):
     """Replace the network call with a canned response."""
     class FakeResponse:
+        headers = {}
+
         def raise_for_status(self):
             pass
 
-        def iter_bytes(self, chunk_size=None):
+        def iter_raw(self):
             yield payload
 
         def __enter__(self):
