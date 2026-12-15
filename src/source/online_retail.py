@@ -97,16 +97,18 @@ def download_workbook(
 
     logger.info(f'Downloading {url}')
     received = 0
-    with httpx.stream('GET', url, follow_redirects=True, timeout=timeout) as response:
-        response.raise_for_status()
-        with open(download_path, 'wb') as fh:
-            for chunk in response.iter_bytes(chunk_size=1024 * 1024):
-                received += len(chunk)
-                if received > max_bytes:
-                    raise PipelineError(f'The download is larger than {max_bytes // (1024 * 1024)} MB')
-                if time.monotonic() > deadline:
-                    raise PipelineError(f'The download took longer than {deadline_s:.0f} seconds')
-                fh.write(chunk)
+    hooks = {'request': [_refuse_http_after_https(url)]}
+    with httpx.Client(follow_redirects=True, timeout=timeout, event_hooks=hooks) as client:
+        with client.stream('GET', url) as response:
+            response.raise_for_status()
+            with open(download_path, 'wb') as fh:
+                for chunk in response.iter_bytes(chunk_size=1024 * 1024):
+                    received += len(chunk)
+                    if received > max_bytes:
+                        raise PipelineError(f'The download is larger than {max_bytes // (1024 * 1024)} MB')
+                    if time.monotonic() > deadline:
+                        raise PipelineError(f'The download took longer than {deadline_s:.0f} seconds')
+                    fh.write(chunk)
 
     # A web page, an error message or a cut zip are all answered with 200 by
     # some servers. A real zip or xlsx file always passes this test.
@@ -122,6 +124,21 @@ def download_workbook(
 
     logger.info(f'Workbook saved to {workbook_path} ({workbook_path.stat().st_size:,} bytes)')
     return workbook_path
+
+
+def _refuse_http_after_https(url: str):
+    """A hook for httpx that stops a download which started on https from going to plain http.
+
+    It runs before each request, redirects included, so the http address is
+    never asked.
+    """
+    started_on_https = httpx.URL(url).scheme == 'https'
+
+    def check(request: httpx.Request) -> None:
+        if started_on_https and request.url.scheme != 'https':
+            raise PipelineError('The download was redirected from https to http, which is not allowed')
+
+    return check
 
 
 def _unpack_workbook(zip_path: Path, workbook_path: Path, max_bytes: int) -> None:

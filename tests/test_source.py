@@ -67,24 +67,6 @@ def test_download_accepts_a_plain_xlsx(workbook_path, tmp_path, monkeypatch):
     assert len(read_workbook(result)) == 14
 
 
-def _serve(monkeypatch, payload: bytes):
-    """Replace the network call with a canned response."""
-    class FakeResponse:
-        def raise_for_status(self):
-            pass
-
-        def iter_bytes(self, chunk_size=None):
-            yield payload
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    monkeypatch.setattr(online_retail.httpx, 'stream', lambda *a, **k: FakeResponse())
-
-
 def test_a_sheet_name_cannot_write_a_log_command_or_a_new_line(tmp_path, caplog):
     """The sheet name comes from the file, so it is shown quoted, with its special characters escaped."""
     from openpyxl import Workbook
@@ -107,3 +89,34 @@ def test_a_sheet_name_cannot_write_a_log_command_or_a_new_line(tmp_path, caplog)
     shown = [record.getMessage() for record in caplog.records] + [str(caught.value)]
     assert any(repr(name) in line for line in shown), shown
     assert not any('\n' in line for line in shown), shown
+
+
+def _serve(monkeypatch, payload: bytes):
+    """Replace the network call with a canned response."""
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def iter_bytes(self, chunk_size=None):
+            yield payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def stream(self, *args, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(online_retail.httpx, 'Client', FakeClient)

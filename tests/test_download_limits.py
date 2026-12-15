@@ -2,6 +2,7 @@
 import io
 import zipfile
 
+import httpx
 import pytest
 
 from src.errors import PipelineError
@@ -56,3 +57,38 @@ def test_exactly_one_real_workbook_is_required(members, tmp_path, monkeypatch):
     _serve(monkeypatch, make_zip(members))
     with pytest.raises(PipelineError, match='exactly one'):
         online_retail.download_workbook('https://example.test/d.zip', tmp_path / 'out')
+
+
+def serve_redirects(monkeypatch, handler):
+    """Run download_workbook against a handler instead of the network, keeping its redirect rules."""
+    class ClientWithFakeServer(httpx.Client):
+        def __init__(self, **kwargs):
+            super().__init__(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(online_retail.httpx, 'Client', ClientWithFakeServer)
+
+
+def test_a_redirect_from_https_to_http_is_refused_before_the_http_address_is_asked(workbook_path, tmp_path, monkeypatch):
+    asked = []
+
+    def handler(request):
+        asked.append(str(request.url))
+        if request.url.scheme == 'https':
+            return httpx.Response(302, headers={'Location': 'http://mirror.example.test/file.xlsx'})
+        return httpx.Response(200, content=workbook_path.read_bytes())
+
+    serve_redirects(monkeypatch, handler)
+    with pytest.raises(PipelineError, match='https to http'):
+        online_retail.download_workbook('https://example.test/d.xlsx', tmp_path / 'out')
+    assert asked == ['https://example.test/d.xlsx']
+
+
+def test_a_redirect_from_https_to_another_https_address_is_followed(workbook_path, tmp_path, monkeypatch):
+    def handler(request):
+        if request.url.host == 'example.test':
+            return httpx.Response(302, headers={'Location': 'https://mirror.example.test/file.xlsx'})
+        return httpx.Response(200, content=workbook_path.read_bytes())
+
+    serve_redirects(monkeypatch, handler)
+    result = online_retail.download_workbook('https://example.test/d.xlsx', tmp_path / 'out')
+    assert len(read_workbook(result)) == 14
