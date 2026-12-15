@@ -214,7 +214,7 @@ def test_the_last_day_of_2011_is_still_a_business_date(setup, workbook):
 
 
 def test_a_clock_that_runs_past_the_end_still_means_replay_complete(setup, workbook, monkeypatch):
-    monkeypatch.setattr(pipeline_flow.schedule, 'business_date_for', lambda today: date(2030, 1, 1))
+    monkeypatch.setattr(pipeline_flow, 'business_date_for', lambda today: date(2030, 1, 1))
     run(workbook)
     assert last_run(setup).note == 'loaded 5 weeks; replay complete'
 

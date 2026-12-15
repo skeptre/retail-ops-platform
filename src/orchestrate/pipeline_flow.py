@@ -37,11 +37,11 @@ from src.db.migrate import apply_schema
 from src.db.runs import holds_rows, loaded_source, mark_dead_runs, record_failure, record_run_plan, run_lock
 from src.errors import PipelineError, hide_database_errors, is_connection_error
 from src.ingest.extract import Extract, extract, raw_key
-from src.orchestrate import replay as schedule
 from src.orchestrate.loading import reload, replay
 from src.source import online_retail
 from src.source.online_retail import DEFAULT_SOURCE_URL
 from src.storage import get_store
+from src.weeks import business_date_for, check_business_date
 
 load_dotenv()
 
@@ -140,9 +140,9 @@ def run_pipeline(
         engine = get_engine()
         source_url = source_url or os.getenv('SOURCE_URL') or DEFAULT_SOURCE_URL
         if business_date is not None and not all_weeks:
-            schedule.check_business_date(business_date)
+            check_business_date(business_date)
         if not all_weeks and business_date is None:
-            business_date = schedule.business_date_for(date.today())
+            business_date = business_date_for(date.today())
         business_date = None if all_weeks else business_date
 
         with run_lock(engine) as lock:

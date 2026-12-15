@@ -89,7 +89,7 @@ def test_a_week_loaded_meanwhile_is_skipped_inside_the_transaction(engine, monke
                               "source_rows) VALUES ('2010-03-01', 'x', 1, 0)"))
         return [W1, W2]
 
-    monkeypatch.setattr(loading.schedule, 'weeks_due', another_run_loaded_week_one)
+    monkeypatch.setattr(loading, 'weeks_due', another_run_loaded_week_one)
     replay(engine, the_file(), date(2010, 3, 15))
     assert loaded(engine) == [W1, W2]
     assert silver_rows(engine) == 0   # week one was not loaded again, week two is empty

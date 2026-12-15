@@ -9,8 +9,8 @@ import pandas as pd
 from sqlalchemy import text
 
 from src.ingest.extract import Extract
-from src.orchestrate import replay
 from src.orchestrate.loading import load_weeks
+from src.weeks import split_weeks
 
 SHA = 'f' * 64
 
@@ -65,7 +65,7 @@ def write_workbook(path, lines: pd.DataFrame):
 
 def load_these_weeks(engine, lines, *weeks) -> dict:
     """Load the given Mondays (all in one transaction) the way a replay run does."""
-    by_week = replay.split_weeks(lines)
+    by_week = split_weeks(lines)
     with engine.begin() as conn:
         return load_weeks(conn, by_week, [date.fromisoformat(week) for week in weeks], SHA)
 

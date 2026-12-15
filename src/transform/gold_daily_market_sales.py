@@ -12,7 +12,7 @@ import logging
 
 from sqlalchemy import text
 
-from src.orchestrate.replay import day_range
+from src.weeks import day_range
 
 logger = logging.getLogger(__name__)
 

@@ -21,7 +21,7 @@ FROM STDIN WITH (FORMAT csv, NULL '')
 def load(conn, lines: pd.DataFrame, source_sha256: str, chunk_rows: int = 200_000) -> int:
     """Load every line with COPY, inside the caller's transaction.
 
-    The lines carry a business_week column (see replay.split_weeks).
+    The lines carry a business_week column (see weeks.split_weeks).
 
     COPY streams rows over one statement, which is far faster than
     DataFrame.to_sql sending many INSERTs, and matters over the internet to

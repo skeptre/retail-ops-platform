@@ -16,7 +16,7 @@ import logging
 
 from sqlalchemy import text
 
-from src.orchestrate.replay import month_range
+from src.weeks import month_range
 
 logger = logging.getLogger(__name__)
 

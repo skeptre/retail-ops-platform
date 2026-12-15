@@ -17,7 +17,6 @@ from src.db import runs
 from src.errors import PipelineError
 from src.ingest import load_order_lines
 from src.ingest.extract import Extract
-from src.orchestrate import replay as schedule
 from src.source import online_retail
 from src.transform import (
     gold_daily_market_sales,
@@ -27,6 +26,7 @@ from src.transform import (
     silver_product_names,
 )
 from src.validate.quality_checks import QualityGateError, run_checks
+from src.weeks import split_weeks, weeks_due
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +86,8 @@ def replay(engine, extracted: Extract, business_date: Optional[date], run_id: Op
     become visible together. A run with nothing due still writes it.
     """
     started = time.monotonic()
-    by_week = schedule.split_weeks(extracted.lines)
-    due = schedule.weeks_due(business_date, _loaded_weeks(engine))
+    by_week = split_weeks(extracted.lines)
+    due = weeks_due(business_date, _loaded_weeks(engine))
     stats = {'source_rows': 0, 'records_loaded': 0, 'records_quarantined': 0}
 
     for position, week in enumerate(due):
@@ -147,8 +147,8 @@ def reload(engine, extracted: Extract, business_date: Optional[date], run_id: Op
         # rather than load a million rows and fail at the end.
         lock.check()
 
-    by_week = schedule.split_weeks(extracted.lines)
-    weeks = schedule.weeks_due(business_date, [])
+    by_week = split_weeks(extracted.lines)
+    weeks = weeks_due(business_date, [])
     if not weeks:
         # Clearing the tables and loading nothing would empty the database
         # and still report success.
