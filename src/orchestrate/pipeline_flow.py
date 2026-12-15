@@ -115,7 +115,7 @@ def check_rules(loaded: Optional[tuple], mode: str) -> None:
         )
 
 
-def check_source(loaded: Optional[tuple], extracted: Extract, accept_new_source: bool) -> None:
+def check_same_file(loaded: Optional[tuple], extracted: Extract, accept_new_source: bool) -> None:
     """Stop if the file is not the one that is loaded, unless a full reload was told to take it."""
     if loaded and loaded[0] and loaded[0] != extracted.sha256 and not accept_new_source:
         raise PipelineError(
@@ -165,7 +165,7 @@ def run_pipeline(
                 # downloads nothing. Only a full reload looks for a new file.
                 extracted = task_extract(source_url, source_file, loaded[0] if loaded else None, full_reload)
                 record_run_plan(engine, run_id, extracted, mode, business_date)
-                check_source(loaded, extracted, full_reload and accept_new_source)
+                check_same_file(loaded, extracted, full_reload and accept_new_source)
                 stats = task_load(engine, extracted, mode, business_date, lock, run_id)
             except Exception as exc:
                 record_failure(engine, run_id, exc)

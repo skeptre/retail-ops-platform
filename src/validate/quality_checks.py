@@ -81,7 +81,7 @@ WHERE e.sold IS NULL OR g.units_sold IS NULL
 def build_checks(weeks, source_rows: int) -> list[dict]:
     """The checks for a load of these weeks, which held source_rows lines in the file."""
     # A file that is too short is refused before it is archived (see
-    # online_retail.check_source), so there is no row-count floor here.
+    # online_retail.check_complete), so there is no row-count floor here.
     max_quarantine_pct = float(os.getenv('MAX_QUARANTINE_PCT', '5'))
     max_cancellation_pct = float(os.getenv('MAX_CANCELLATION_PCT', '5'))
 

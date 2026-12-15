@@ -91,14 +91,14 @@ def _from_workbook(store, workbook: Path, origin: str, work_dir: Path) -> Extrac
     lines = _read_parquet(store, sha256, work_dir)
     if lines is None:
         lines = online_retail.read_workbook(workbook)
-        online_retail.check_source(lines)
+        online_retail.check_complete(lines)
         if not store.exists(raw_key(sha256)):
             store.upload(workbook, raw_key(sha256))
         parquet_path = work_dir / 'order_lines.parquet'
         lines.to_parquet(parquet_path, index=False)
         store.upload(parquet_path, parquet_key(sha256))
     else:
-        online_retail.check_source(lines)
+        online_retail.check_complete(lines)
         if not store.exists(raw_key(sha256)):
             store.upload(workbook, raw_key(sha256))
 
@@ -114,7 +114,7 @@ def _from_archive(store, sha256: str, work_dir: Path, source_url: Optional[str] 
     """
     lines = _read_parquet(store, sha256, work_dir)
     if lines is not None:
-        online_retail.check_source(lines)
+        online_retail.check_complete(lines)
         logger.info(f'Extracted {len(lines):,} invoice lines from the archive')
         return Extract(lines=lines, sha256=sha256, origin='archive')
 

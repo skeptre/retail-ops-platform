@@ -26,30 +26,30 @@ def lines_between(first: str, last: str, rows: int) -> pd.DataFrame:
     return pd.DataFrame({'invoice_date': dates})
 
 
-# ---- check_source -------------------------------------------------------
+# ---- check_complete ------------------------------------------------------
 
 def test_a_complete_file_passes_the_check(monkeypatch):
     monkeypatch.setattr(online_retail, 'MIN_SOURCE_ROWS', 5)
-    online_retail.check_source(lines_between('2009-12-01 09:00:00', '2010-12-01 09:00:00', 5))
+    online_retail.check_complete(lines_between('2009-12-01 09:00:00', '2010-12-01 09:00:00', 5))
 
 
 def test_a_short_file_fails_the_check(monkeypatch):
     monkeypatch.setattr(online_retail, 'MIN_SOURCE_ROWS', 5)
     with pytest.raises(PipelineError, match='rows'):
-        online_retail.check_source(lines_between('2009-12-01 09:00:00', '2010-12-01 09:00:00', 4))
+        online_retail.check_complete(lines_between('2009-12-01 09:00:00', '2010-12-01 09:00:00', 4))
 
 
 def test_a_file_that_stops_early_fails_the_check(monkeypatch):
     """A cut file with enough rows but no dates in the last week."""
     monkeypatch.setattr(online_retail, 'MIN_SOURCE_ROWS', 5)
     with pytest.raises(PipelineError, match='last week'):
-        online_retail.check_source(lines_between('2009-12-01 09:00:00', '2010-08-29 09:00:00', 5))
+        online_retail.check_complete(lines_between('2009-12-01 09:00:00', '2010-08-29 09:00:00', 5))
 
 
 def test_a_file_that_starts_late_fails_the_check(monkeypatch):
     monkeypatch.setattr(online_retail, 'MIN_SOURCE_ROWS', 5)
     with pytest.raises(PipelineError, match='first week'):
-        online_retail.check_source(lines_between('2009-12-20 09:00:00', '2010-12-01 09:00:00', 5))
+        online_retail.check_complete(lines_between('2009-12-20 09:00:00', '2010-12-01 09:00:00', 5))
 
 
 def test_stray_bad_dates_do_not_hide_the_real_range(monkeypatch):
@@ -58,7 +58,7 @@ def test_stray_bad_dates_do_not_hide_the_real_range(monkeypatch):
     lines = lines_between('2009-12-01 09:00:00', '2010-12-01 09:00:00', 5)
     lines.loc[2, 'invoice_date'] = '1909-01-01 00:00:00'
     lines.loc[3, 'invoice_date'] = 'not a date'
-    online_retail.check_source(lines)
+    online_retail.check_complete(lines)
 
 
 def test_the_real_file_range_is_week_aligned(monkeypatch):

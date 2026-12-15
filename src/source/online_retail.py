@@ -177,7 +177,7 @@ def _is_xlsx(path: Path) -> bool:
         return False
 
 
-def check_source(lines: pd.DataFrame) -> None:
+def check_complete(lines: pd.DataFrame) -> None:
     """Refuse a file that is cut short, before anything is archived or loaded.
 
     A cut file can still be a valid workbook with 900,000 good rows, so the
