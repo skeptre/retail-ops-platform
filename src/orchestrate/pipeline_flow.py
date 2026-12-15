@@ -54,18 +54,23 @@ logging.getLogger('src').setLevel(logging.INFO)
 
 FLOW_NAME = 'retail-ops-pipeline'
 
-# DELETE would also work, but TRUNCATE frees the space at once and is still
-# transactional in PostgreSQL: a rollback brings every row back.
-CLEAR_SQL = """
-TRUNCATE TABLE
-    gold.daily_market_sales,
-    gold.product_returns,
-    silver.order_lines,
-    silver.markets,
-    silver.products,
-    bronze.raw_order_lines
-RESTART IDENTITY;
-"""
+# TRUNCATE keeps an ACCESS EXCLUSIVE lock until commit, so every reader of a
+# truncated table would wait for the whole load. The API reads only the gold
+# tables, so those (and the small silver tables) are cleared with DELETE, which
+# lets readers keep seeing the old rows until the commit. The two big tables
+# that nobody reads while we work are truncated: it is much faster for a million
+# rows, and a rollback still brings every row back.
+#
+# The order is fixed. Only one run holds the run lock at a time, but a fixed
+# order keeps any future second writer from locking the same tables the other
+# way round.
+CLEAR_STATEMENTS = [
+    'DELETE FROM gold.daily_market_sales',
+    'DELETE FROM gold.product_returns',
+    'DELETE FROM silver.markets',
+    'DELETE FROM silver.products',
+    'TRUNCATE TABLE silver.order_lines, bronze.raw_order_lines RESTART IDENTITY',
+]
 
 
 @task(retries=2, retry_delay_seconds=30, name='extract', cache_policy=NO_CACHE)
@@ -91,7 +96,8 @@ def reload(engine, extracted: Extract, lock=None) -> dict:
     started = time.monotonic()
 
     with engine.begin() as conn:
-        conn.execute(text(CLEAR_SQL))
+        for statement in CLEAR_STATEMENTS:
+            conn.execute(text(statement))
         source_rows = load_order_lines.load(conn, extracted.lines, extracted.sha256)
         loaded, quarantined = silver_order_lines.run(conn)
         silver_dimensions.run(conn)
