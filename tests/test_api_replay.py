@@ -81,9 +81,19 @@ def test_an_unknown_stock_code_is_a_404(client):
     assert response.json() == {'detail': 'Unknown stock code'}
 
 
-@pytest.mark.parametrize('code', ['X' * 21, '85123A%00'])
+@pytest.mark.parametrize('code', [
+    'X' * 21, '85123A%00', '85123A%0A', '85123A%09',
+    '\u017f',               # the long s, which turns into an ASCII S when it is made upper case
+    '85123\u0101', '\uff21', '\u0661\u0662',   # a with a bar, a full-width A, Arabic-Indic digits
+    '85123A-1', '85123A.', "85123A'--", '85123A;',
+])
 def test_a_bad_stock_code_is_a_422(client, code):
     assert client.get(f'/api/v1/products/{code}/names').status_code == 422
+
+
+@pytest.mark.parametrize('code', ['85123A', 'gift_0001_10', 'BANK%20CHARGES'])
+def test_the_characters_real_stock_codes_use_are_accepted(client, code):
+    assert client.get(f'/api/v1/products/{code}/names').status_code in (200, 404)
 
 
 # ---- the API keeps answering during a load ---------------------------------

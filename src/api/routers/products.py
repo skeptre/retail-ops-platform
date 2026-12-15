@@ -16,8 +16,10 @@ NAMES_SQL = """
 
 @router.get('/{stock_code}/names')
 def product_names(
-    # A NUL character cannot be sent to PostgreSQL text, and the stored codes are at most 20 characters.
-    stock_code: str = Path(min_length=1, max_length=20, pattern=r'^[^\x00]*$'),
+    # The real codes use only ASCII letters, digits, a space (BANK CHARGES) and an underscore
+    # (gift_0001_10). Anything else is refused: upper() turns some other characters, such as the
+    # long s, into an ASCII letter, and the stored codes are at most 20 characters.
+    stock_code: str = Path(min_length=1, max_length=20, pattern=r'^[A-Za-z0-9_ ]+$'),
 ):
     """Every name the product has had, oldest first. The current one has is_current true."""
     engine = get_engine(API_TIMEOUT_S)
