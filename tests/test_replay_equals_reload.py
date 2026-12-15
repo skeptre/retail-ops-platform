@@ -62,6 +62,21 @@ def the_file():
          'price': '1.25', 'description': 'TRINKET BOX'},
         {'invoice_date': '2010-04-02 11:00:00', 'invoice': '510015', 'stock_code': '22087',
          'description': 'BUNTING', 'country': 'France', **sale},
+        # The first and last second of weeks and of months. A week that is a
+        # day too short, or a gold slice that misses its Sunday, shows here.
+        *(
+            {'invoice_date': moment, 'invoice': invoice, 'stock_code': '20725', 'description': 'LUNCH BAG', **sale}
+            for invoice, moment in (
+                ('510016', '2010-03-07 23:59:59'),   # Sunday, last day of week one
+                ('510017', '2010-03-15 00:00:00'),   # Monday, first day of week three
+                ('510018', '2010-03-21 23:59:59'),   # Sunday, end of week three
+                ('510019', '2010-03-22 00:00:00'),   # Monday
+                ('510020', '2010-03-28 23:59:59'),   # Sunday
+                ('510021', '2010-03-31 23:59:59'),   # last second of March, inside week five
+                ('510022', '2010-04-01 00:00:00'),   # first second of April, same week
+                ('510023', '2010-04-04 23:59:59'),   # Sunday, last day of week five and of the file
+            )
+        ),
     )
 
 
@@ -95,13 +110,14 @@ def test_replaying_all_weeks_gives_the_same_rows_as_one_full_reload(engine, how,
 def test_the_comparison_is_not_empty(engine):
     reload(engine, the_file())
     shown = snapshot(engine)
-    assert len(shown['bronze.raw_order_lines']) == 16          # bronze holds every line of the file
+    assert len(shown['bronze.raw_order_lines']) == 24          # bronze holds every line of the file
     assert len(shown['bronze.loaded_weeks']) == 5
     assert {r[0] for r in shown['bronze.loaded_weeks']} == {W1, W2, W3, W4, W5}
     assert sorted((r for r in shown['silver.product_names'] if r[0] == '85123A'), key=lambda r: r[2]) == [
         ('85123A', 'OLD NAME', date(2010, 3, 1), date(2010, 3, 31)),
         ('85123A', 'NEW NAME', date(2010, 4, 1), None)]
     assert len(shown['gold.product_returns']) > 3
+    assert sum(r[2] == '20725' for r in shown['silver.order_lines']) == 8   # every week-edge line is in silver
     reasons = {r[-1] for r in shown['bronze.raw_order_lines'] if r[-2]}
     assert reasons == {'invoice date cannot be read', 'invoice date is in the future',
                        'invoice date is outside its week'}
