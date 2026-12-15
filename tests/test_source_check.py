@@ -213,3 +213,32 @@ def test_a_failed_upload_keeps_the_previous_file(tmp_path, monkeypatch):
 def _write(path, data: bytes):
     path.write_bytes(data)
     return path
+
+
+# ---- a damaged Parquet copy ----------------------------------------------
+
+def damage_parquet(store, sha256):
+    path = store.root / parquet_key(sha256)
+    path.write_bytes(path.read_bytes()[:50])  # a copy cut short
+
+
+def test_a_damaged_parquet_copy_is_rebuilt_from_the_workbook(archived, workbook_path, tmp_path):
+    store, first = archived
+    damage_parquet(store, first.sha256)
+
+    again = extract(store, source_file=workbook_path, work_dir=tmp_path / 'work2')
+
+    assert again.lines.equals(first.lines)
+    assert pd.read_parquet(store.root / parquet_key(first.sha256)).equals(first.lines)  # replaced
+
+
+def test_a_damaged_parquet_copy_does_not_break_the_fallback(archived, tmp_path, monkeypatch):
+    store, first = archived
+    damage_parquet(store, first.sha256)
+    _serve(monkeypatch, b'<html>down</html>')
+
+    result = extract(store, 'https://example.test/d.zip', work_dir=tmp_path / 'work2',
+                     loaded_sha=first.sha256, refresh=True)
+
+    assert (result.origin, result.sha256) == ('archive', first.sha256)
+    assert result.lines.equals(first.lines)

@@ -123,6 +123,14 @@ def _read_parquet(store, sha256: str, work_dir: Path) -> Optional[pd.DataFrame]:
     key = parquet_key(sha256)
     if not store.exists(key):
         return None
+    try:
+        path = store.download(key, work_dir / 'order_lines.parquet')
+        lines = pd.read_parquet(path)
+    except Exception as exc:
+        # A copy cut short or damaged must not stop every later run while the
+        # good workbook sits beside it. Returning None makes the caller parse the
+        # workbook again and write a new copy over this one.
+        logger.warning(f'The parsed copy cannot be read ({type(exc).__name__}); parsing the workbook again')
+        return None
     logger.info('Parsed copy found in landing, skipping the Excel parse')
-    path = store.download(key, work_dir / 'order_lines.parquet')
-    return pd.read_parquet(path)
+    return lines
