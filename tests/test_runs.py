@@ -262,3 +262,57 @@ def test_linux_gets_tcp_user_timeout_on_both_sides():
     args, options = connection.tcp_settings('linux')
     assert args['tcp_user_timeout'] == 60000
     assert '-c tcp_user_timeout=60000' in options
+
+
+# ---- the load and its run record ------------------------------------------
+
+def tiny_extract():
+    import pandas as pd
+    base = {'source_sheet': 's', 'description': 'D', 'customer_id': '1', 'country': 'France',
+            'invoice_date': '2009-12-01 10:00:00', 'price': '1', 'quantity': '1'}
+    lines = pd.DataFrame([{**base, 'line_no': '1', 'invoice': '1', 'stock_code': '11111'}])
+    return Extract(lines=lines, sha256='f' * 64, origin='file')
+
+
+def test_a_load_does_not_start_without_the_lock(engine, small_data_gate, monkeypatch):
+    """After both connections drop, a retry must fail at once, not load a million rows first."""
+    started = []
+    monkeypatch.setattr('src.orchestrate.pipeline_flow.load_order_lines.load',
+                        lambda *a, **k: started.append(1))
+
+    class LostLock:
+        def check(self):
+            raise PipelineError('The run lock was lost')
+
+    with pytest.raises(PipelineError, match='lost'):
+        reload(engine, tiny_extract(), LostLock())
+    assert started == []
+
+
+def insert_running_row(engine) -> str:
+    with engine.begin() as conn:
+        return str(conn.execute(text(
+            "INSERT INTO bronze.pipeline_runs (flow_name, status) VALUES ('rt-load', 'running') RETURNING run_id"
+        )).scalar())
+
+
+def test_the_success_row_is_written_inside_the_load_transaction(engine, small_data_gate):
+    run_id = insert_running_row(engine)
+    stats = reload(engine, tiny_extract(), run_id=run_id)
+    with engine.connect() as conn:
+        row = conn.execute(text("""
+            SELECT status, finished_at IS NOT NULL, source_rows, records_loaded, records_quarantined,
+                   source_sha256, source_origin, load_seconds IS NOT NULL
+            FROM bronze.pipeline_runs WHERE run_id = :r"""), {'r': run_id}).fetchone()
+    assert tuple(row) == ('success', True, 1, 1, 0, 'f' * 64, 'file', True)
+    assert stats['records_loaded'] == 1
+
+
+def test_a_rolled_back_load_leaves_the_run_unfinished(engine, small_data_gate, monkeypatch):
+    run_id = insert_running_row(engine)
+    monkeypatch.setenv('MIN_EXPECTED_ROWS', '1000000')
+    with pytest.raises(PipelineError):
+        reload(engine, tiny_extract(), run_id=run_id)
+    with engine.connect() as conn:
+        status = conn.execute(text('SELECT status FROM bronze.pipeline_runs WHERE run_id = :r'), {'r': run_id}).scalar()
+    assert status == 'running'  # the flow records the failure; the load wrote nothing

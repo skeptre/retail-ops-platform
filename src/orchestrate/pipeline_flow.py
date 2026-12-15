@@ -73,6 +73,20 @@ CLEAR_STATEMENTS = [
 ]
 
 
+SUCCESS_SQL = """
+UPDATE bronze.pipeline_runs
+SET status = 'success',
+    finished_at = NOW(),
+    source_rows = :source_rows,
+    records_loaded = :records_loaded,
+    records_quarantined = :records_quarantined,
+    load_seconds = :load_seconds,
+    source_sha256 = :sha256,
+    source_origin = :origin
+WHERE run_id = :run_id
+"""
+
+
 @task(retries=2, retry_delay_seconds=30, name='extract', cache_policy=NO_CACHE)
 def task_extract(source_url: str, source_file: Optional[str], loaded: Optional[str]) -> Extract:
     logger = get_run_logger()
@@ -87,13 +101,22 @@ def task_extract(source_url: str, source_file: Optional[str], loaded: Optional[s
     return result
 
 
-def reload(engine, extracted: Extract, lock=None) -> dict:
+def reload(engine, extracted: Extract, lock=None, run_id: Optional[str] = None) -> dict:
     """Replace bronze, silver and gold with the extracted lines, atomically.
 
-    lock is the run lock. It is checked just before the commit: a run that has
-    lost its lock may have a second run working beside it, so it must not commit.
+    lock is the run lock. It is checked before the load starts and again just
+    before the commit: a run that has lost its lock may have a second run
+    working beside it, so it must not commit.
+
+    run_id is the run's row in bronze.pipeline_runs. Its 'success' is written
+    inside the same transaction as the data, so the data and the record of it
+    become visible together, or not at all.
     """
     started = time.monotonic()
+    if lock:
+        # A retry after a network failure may find the lock gone. Stop now
+        # rather than load a million rows and fail at the end.
+        lock.check()
 
     with engine.begin() as conn:
         for statement in CLEAR_STATEMENTS:
@@ -104,15 +127,19 @@ def reload(engine, extracted: Extract, lock=None) -> dict:
         gold_daily_market_sales.run(conn)
         gold_product_returns.run(conn)
         run_checks(conn)
+        stats = {
+            'source_rows': source_rows,
+            'records_loaded': loaded,
+            'records_quarantined': quarantined,
+            'load_seconds': round(time.monotonic() - started, 2),
+        }
+        if run_id:
+            conn.execute(text(SUCCESS_SQL), {**stats, 'sha256': extracted.sha256, 'origin': extracted.origin,
+                                             'run_id': run_id})
         if lock:
             lock.check()
 
-    return {
-        'source_rows': source_rows,
-        'records_loaded': loaded,
-        'records_quarantined': quarantined,
-        'load_seconds': round(time.monotonic() - started, 2),
-    }
+    return stats
 
 
 def is_connection_error(error) -> bool:
@@ -137,9 +164,9 @@ def _is_worth_retrying(task, task_run, state) -> bool:
     name='load-transform-validate',
     cache_policy=NO_CACHE,
 )
-def task_load(engine, extracted: Extract, lock) -> dict:
+def task_load(engine, extracted: Extract, lock, run_id: str) -> dict:
     logger = get_run_logger()
-    stats = reload(engine, extracted, lock)
+    stats = reload(engine, extracted, lock, run_id)
     logger.info(f'Load committed: {stats}')
     return stats
 
@@ -192,24 +219,10 @@ def run_pipeline(source_url: Optional[str] = None, source_file: Optional[str] = 
             loaded = loaded_source(engine)
             extracted = task_extract(source_url, source_file, loaded[0] if loaded else None)
             record_source(engine, run_id, extracted)
-            stats = task_load(engine, extracted, lock)
+            stats = task_load(engine, extracted, lock, run_id)
         except Exception as exc:
             record_failure(engine, run_id, exc)
             raise
-
-        with engine.begin() as conn:
-            conn.execute(text("""
-                UPDATE bronze.pipeline_runs
-                SET status = 'success',
-                    finished_at = NOW(),
-                    source_rows = :source_rows,
-                    records_loaded = :records_loaded,
-                    records_quarantined = :records_quarantined,
-                    load_seconds = :load_seconds,
-                    source_sha256 = :sha256,
-                    source_origin = :origin
-                WHERE run_id = :run_id
-            """), {**stats, 'sha256': extracted.sha256, 'origin': extracted.origin, 'run_id': run_id})
 
     return stats
 
